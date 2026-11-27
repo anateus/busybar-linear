@@ -1,0 +1,66 @@
+{
+  "format_version": 1,
+  "version": 1,
+  "fields": {
+    "linear": {
+      "type": "group",
+      "label": "Linear",
+      "fields": {
+        "api_key": {
+          "type": "string",
+          "label": "Personal API key",
+          "description": "Create one in Linear under Settings -> Security & access -> Personal API keys. Type demo to try without a key.",
+          "default": "",
+          "max_length": 255,
+          "sensitive": true
+        },
+        "include_backlog": {
+          "type": "boolean",
+          "label": "Include backlog",
+          "description": "Show Backlog and Triage issues in addition to Todo and In Progress.",
+          "default": true
+        }
+      }
+    },
+    "general": {
+      "type": "group",
+      "label": "General",
+      "fields": {
+        "refresh_minutes": {
+          "type": "enum",
+          "label": "Sync every",
+          "description": "How often to refresh your assigned issues from Linear.",
+          "default": "5",
+          "options": [
+            {
+              "value": "1",
+              "label": "1 min"
+            },
+            {
+              "value": "5",
+              "label": "5 min"
+            },
+            {
+              "value": "10",
+              "label": "10 min"
+            },
+            {
+              "value": "15",
+              "label": "15 min"
+            },
+            {
+              "value": "30",
+              "label": "30 min"
+            }
+          ]
+        },
+        "sound": {
+          "type": "boolean",
+          "label": "Sound",
+          "description": "Play a short chime when marking an issue Done.",
+          "default": true
+        }
+      }
+    }
+  }
+}

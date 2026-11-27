@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "app.mkatsevman.linear",
+  "name": "Linear",
+  "version": "0.1.0",
+  "api_version": "27.15.0",
+  "description": "Your Linear issues by urgency: scroll, mark In Progress as your BUSY status, and mark Done",
+  "author": "mkatsevman",
+  "heap_size_kib": 256
+}

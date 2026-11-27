@@ -1,0 +1,34 @@
+{
+  "name": "busybar-linear",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Your Linear issues by urgency: scroll, mark In Progress as your BUSY status, and mark Done",
+  "author": "mkatsevman",
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "typecheck": "tsc",
+    "build": "busy-cli build",
+    "app:install": "busy-cli app install",
+    "app:uninstall": "busy-cli app uninstall",
+    "app:run": "busy-cli app run",
+    "app:stop": "busy-cli app stop",
+    "usb:install": "bash tools/usb-deploy.sh install",
+    "usb:run": "bash tools/usb-deploy.sh run",
+    "usb:stop": "bash tools/usb-deploy.sh stop",
+    "usb:deploy": "pnpm run build && bash tools/usb-deploy.sh deploy",
+    "test": "node --test test/*.test.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@busy-app/cli": "^0.6.0",
+    "typescript": "~6.0.3",
+    "vite": "8.1.4"
+  },
+  "dependencies": {
+    "@busy-app/busy-lib": "^0.21.1"
+  },
+  "license": "MIT"
+}
