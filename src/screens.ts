@@ -489,9 +489,9 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
     : `${idx + 1}/${s.issues.length}${s.hasMore ? "+" : ""}`;
   const countColor = isCurrent ? BUSY_RED : GREY;
 
-  const elements: Element[] = [];
-  if (isCurrent) elements.push(fRect("f_bg", 0, 0, FRONT_W, 15, BUSY_BG, 0));
-  elements.push(
+  const elements: Element[] = [
+    // Always keep f_bg present (black when non-active) so scrolling between active/inactive issues needs no DELETE round-trip.
+    fRect("f_bg", 0, 0, FRONT_W, 15, isCurrent ? BUSY_BG : "#000000FF", 0),
     fXpm("f_pri", priorityXpm(issue.priority), 1, 2, 2),
     fText("f_code", issue.identifier, 8, 0, WHITE, { width: 40 }),
     fText("f_pos", countLabel, FRONT_W - 1, 0, countColor, { align: "top_right" }),
@@ -500,7 +500,7 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
       ...SCROLL,
     }),
     ...progressBar(idx, s.issues.length, isCurrent ? BUSY_RED : LINEAR_INDIGO),
-  );
+  ];
   return { elements, led: null };
 }
 
@@ -647,23 +647,21 @@ export function backFrame(s: AppScreenState): Element[] {
     }),
   );
 
-  // Two-line wrapped title for instant readability on the OLED
+  // Two-line wrapped title (always emit b_l2 so scrolling between 1- and 2-line titles never triggers DELETE)
   const lines = wrapLines(issue.title, 24, 2);
-  elements.push(bText("b_l1", lines[0], 0, 27, "normal", BACK_WHITE));
-  if (lines.length > 1) {
-    elements.push(bText("b_l2", lines[1], 0, 39, "normal", BACK_LIGHT));
-  }
+  elements.push(
+    bText("b_l1", lines[0], 0, 27, "normal", BACK_WHITE),
+    bText("b_l2", lines.length > 1 ? lines[1] : " ", 0, 39, "normal", BACK_LIGHT),
+  );
 
-  // Minimal metadata / status line
+  // Minimal metadata / status line (always emit b_meta for stable element IDs)
   const meta =
     s.loadingMore
       ? "Loading more issues..."
       : s.error !== ""
         ? `Sync error: ${s.error}`
         : issueMetaLine(issue);
-  if (meta !== "") {
-    elements.push(bText("b_meta", meta, 0, 53, "small", BACK_GREY, { width: BACK_W, ...SCROLL }));
-  }
+  elements.push(bText("b_meta", meta === "" ? " " : meta, 0, 53, "small", BACK_GREY, { width: BACK_W, ...SCROLL }));
 
   // Action hint so controls are always clear
   const hint = activeView

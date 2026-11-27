@@ -80,6 +80,14 @@ test("frontFrame and backFrame render Browsing view with priority badge, positio
   assert.ok(bTexts.includes("ISSUES 2/6+"));
   assert.ok(bTexts.includes("ON IT ENG-412"));
   assert.ok(bTexts.includes("OK/START Start"));
+
+  // Browse frames across active/inactive and 1-line/2-line issues keep identical element IDs (zero DELETE calls while scrolling).
+  const idsOf = (s: AppScreenState) =>
+    [...frontFrame(s).elements, ...backFrame(s)].map((e) => e.id).sort();
+  assert.deepEqual(
+    idsOf(baseState({ browsing: true, selectedIndex: 0 })),
+    idsOf(baseState({ browsing: true, selectedIndex: 5 })),
+  );
 });
 
 test("frontFrame and backFrame handle unconfigured, auth error, done toast, confirm menu, and empty states", () => {

@@ -55,6 +55,11 @@ const QUIET_AFTER_INPUT = 6000;
 const BROWSE_TIMEOUT = 45000;
 const CONFIRM_TIMEOUT = 20000;
 const HELP_REFRESH = 30000;
+/** Coalesce rapid scroll-wheel clicks into one jump, capping max wait while spinning continuously. */
+const WHEEL_DEBOUNCE_MS = 55;
+const WHEEL_MAX_WAIT_MS = 140;
+/** Wait until the wheel settles before triggering lazy network pagination. */
+const LOAD_MORE_DELAY_MS = 300;
 const RETRY_MIN = [1, 3, 10];
 
 let config: Config = configFrom(null);
@@ -84,12 +89,14 @@ let helpCheckedAt = 0;
 let helpChecking = false;
 let stopped = false;
 
-let drawnFront: Record<string, string> = {};
-let drawnBack: Record<string, string> = {};
+let drawnElements: Record<string, string> = {};
 /** True while a higher-priority status (e.g. ON CALL at priority 50) owns the display. */
 let preempted = false;
 let drawing = false;
 let drawAgain = false;
+let wheelTimer: ReturnType<typeof setTimeout> | null = null;
+let wheelBatchStart = 0;
+let loadMoreTimer: ReturnType<typeof setTimeout> | null = null;
 
 const report = (e: unknown) =>
   console.error(`${APP}: ${e instanceof Error ? e.message : String(e)}`);
@@ -183,8 +190,7 @@ async function sendFrame(
 }
 
 async function forgetScreens(): Promise<void> {
-  drawnFront = {};
-  drawnBack = {};
+  drawnElements = {};
   await device.DisplayClear({ application_name: APP });
 }
 
@@ -193,12 +199,12 @@ async function forgetScreens(): Promise<void> {
  * has evicted our canvas, without disturbing scrolling text animations.
  */
 async function checkDisplayOwnership(): Promise<void> {
-  if (drawing || stopped) return;
+  if (drawing || stopped || wheelTimer !== null) return;
   if (preempted) {
     void render();
     return;
   }
-  const probeRaw = drawnBack.b_div ?? drawnFront.f_bg;
+  const probeRaw = drawnElements.b_div ?? drawnElements.f_bg;
   if (probeRaw === undefined) return;
   try {
     await device.DisplayDraw({
@@ -210,13 +216,42 @@ async function checkDisplayOwnership(): Promise<void> {
     if (isPriorityConflict(e)) {
       if (!preempted) console.log(`${APP}: display yielded to higher-priority status`);
       preempted = true;
-      drawnFront = {};
-      drawnBack = {};
+      drawnElements = {};
     }
   }
 }
 
+function clearWheelTimers(): void {
+  if (wheelTimer !== null) {
+    clearTimeout(wheelTimer);
+    wheelTimer = null;
+  }
+  wheelBatchStart = 0;
+}
+
+function scheduleWheelRender(): void {
+  const now = Date.now();
+  if (wheelBatchStart === 0) wheelBatchStart = now;
+  const elapsed = now - wheelBatchStart;
+  const delay = Math.max(0, Math.min(WHEEL_DEBOUNCE_MS, WHEEL_MAX_WAIT_MS - elapsed));
+  if (wheelTimer !== null) clearTimeout(wheelTimer);
+  wheelTimer = setTimeout(() => {
+    wheelTimer = null;
+    wheelBatchStart = 0;
+    void render();
+  }, delay);
+}
+
+function scheduleLoadMore(): void {
+  if (loadMoreTimer !== null) clearTimeout(loadMoreTimer);
+  loadMoreTimer = setTimeout(() => {
+    loadMoreTimer = null;
+    void maybeLoadMore();
+  }, LOAD_MORE_DELAY_MS);
+}
+
 async function render(ledOverride: string | null = null): Promise<void> {
+  clearWheelTimers();
   if (drawing) {
     drawAgain = true;
     return;
@@ -256,11 +291,11 @@ async function render(ledOverride: string | null = null): Promise<void> {
         addresses,
       };
       const front = frontFrame(state);
+      const back = backFrame(state);
       const led = pendingLed ?? front.led;
       pendingLed = null;
-      drawnFront = await sendFrame(front.elements, drawnFront, led);
-      const back = backFrame(state);
-      drawnBack = await sendFrame(back, drawnBack, null);
+      // Send front and back changes together in one HTTP request to keep scrolling snappy.
+      drawnElements = await sendFrame([...front.elements, ...back], drawnElements, led);
       if (preempted) {
         preempted = false;
         console.log(`${APP}: display restored`);
@@ -270,8 +305,7 @@ async function render(ledOverride: string | null = null): Promise<void> {
     if (isPriorityConflict(e)) {
       if (!preempted) console.log(`${APP}: display yielded to higher-priority status`);
       preempted = true;
-      drawnFront = {};
-      drawnBack = {};
+      drawnElements = {};
     } else {
       report(e);
       await forgetScreens().catch(report);
@@ -649,7 +683,7 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
         selectedIndex: (pendingConfirm.selectedIndex + event.delta + n) % n,
       };
       confirmUntil = now + CONFIRM_TIMEOUT;
-      void render();
+      scheduleWheelRender();
       return;
     }
     if (event.action !== "short") return;
@@ -681,8 +715,8 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
     }
     toast = null;
     selectedIndex = Math.min(Math.max(selectedIndex + event.delta, 0), issues.length - 1);
-    void render();
-    void maybeLoadMore();
+    scheduleWheelRender();
+    scheduleLoadMore();
     return;
   }
 
@@ -869,6 +903,11 @@ async function main(): Promise<void> {
     onInput(event, () => {
       stopped = true;
       clearInterval(timer);
+      clearWheelTimers();
+      if (loadMoreTimer !== null) {
+        clearTimeout(loadMoreTimer);
+        loadMoreTimer = null;
+      }
       setTimeout(unbind, 0);
     });
   });
