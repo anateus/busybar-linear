@@ -5,6 +5,7 @@ import { demoIssues } from "../src/demo.ts";
 import { asciiText } from "../src/glyphs.ts";
 import {
   backFrame,
+  bevelPanelXpm,
   CELEBRATION_FRAMES,
   celebrationXpm,
   frontFrame,
@@ -57,11 +58,34 @@ test("wrapLines wraps titles cleanly within maxLines", () => {
 test("frontFrame and backFrame render Active ON IT view with pill and acquired issue code", () => {
   const state = baseState();
   const front = frontFrame(state);
+  assert.ok(front.elements.some((e) => e.id === "f_bg" && e.type === "xpmbitmap"));
   assert.ok(front.elements.some((e) => e.id === "f_pill" && e.type === "xpmbitmap"));
   assert.deepEqual(texts(front.elements), [
     "ENG-412",
     "Fix webhook retry storm on payment timeouts",
   ]);
+
+  const panel = bevelPanelXpm({
+    spec: "#FFFFFF",
+    top: "#CCCCCC",
+    sideHi: "#999999",
+    sideLo: "#666666",
+    corner: "#444444",
+    bot: "#333333",
+    g0: "#222222",
+    g1: "#1A1A1A",
+    g2: "#111111",
+    g3: "#0A0A0A",
+  });
+  const panelLines = panel.split("\n");
+  assert.equal(panelLines[0], "! XPM2");
+  assert.ok(panelLines[1].startsWith("72 16 "));
+  const pixelRows = panelLines.slice(panelLines.length - 16);
+  assert.equal(pixelRows.length, 16);
+  assert.equal(pixelRows[0].charAt(0), "k");
+  assert.equal(pixelRows[0].charAt(71), "k");
+  assert.equal(pixelRows[15].charAt(0), "k");
+  assert.equal(pixelRows[15].charAt(71), "k");
 
   const back = backFrame(state);
   const bTexts = texts(back);

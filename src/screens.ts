@@ -15,25 +15,22 @@ const BACK_W = 148;
 const MIN = 60000;
 
 export const BUSY_RED = "#F2453DFF";
-const BUSY_BG = "#2E0908FF";
-const BUSY_SUB = "#FFD8D4FF";
+const BUSY_SUB = "#FFE0DCFF";
 export const DONE_GREEN = "#3FC069FF";
-const DONE_BG = "#0B2E19FF";
-const PAUSE_AMBER = "#F5A623FF";
-const PAUSE_BG = "#332106FF";
+const DONE_TEXT = "#58EA8EFF";
+const PAUSE_AMBER = "#F7B93EFF";
 const START_INDIGO = "#A5B4FCFF";
-const START_BG = "#1B1E3BFF";
-const CANCEL_BG = "#1C1F26FF";
 const LINEAR_INDIGO = "#6366F1FF";
 const WHITE = "#FFFFFFFF";
-const LIGHT = "#D5DAE2FF";
-const GREY = "#8E95A5FF";
-const TRACK_BG = "#282C36FF";
+const LIGHT = "#DDE2ECFF";
+const GREY = "#98A0B2FF";
+const TRACK_BG = "#161A28FF";
 
 const BACK_WHITE = "#FFFFFFFF";
 const BACK_LIGHT = "#D0D0D0FF";
 const BACK_GREY = "#888888FF";
 const BACK_DIM = "#484848FF";
+const BACK_ROW_HI = "#242424FF";
 
 const SCROLL = { scroll_rate: 1200, scroll_start_delay: 1200, scroll_repeat_delay: 2000 };
 
@@ -46,7 +43,178 @@ function xpm(rows: readonly string[], colors: Record<string, string>): string {
   return header.concat(rows).join("\n");
 }
 
-/** 21x7 red "ON IT" pill with crisp 5 px tall white pixel letters. */
+interface PanelPalette {
+  /** Overhead center specular highlight on the top rim. */
+  readonly spec: string;
+  /** Lit top bevel rim. */
+  readonly top: string;
+  /** Upper side bevel rim. */
+  readonly sideHi: string;
+  /** Lower side bevel rim. */
+  readonly sideLo: string;
+  /** Anti-aliased rounded corner shoulder. */
+  readonly corner: string;
+  /** Shaded bottom bevel rim. */
+  readonly bot: string;
+  /** 4-band top-to-bottom interior lighting gradient. */
+  readonly g0: string;
+  readonly g1: string;
+  readonly g2: string;
+  readonly g3: string;
+}
+
+/**
+ * Generates a 72x16 3D beveled hardware capsule XPM2 matching BUSY Bar's
+ * built-in status graphics (rounded corners, overhead specular rim, tapered
+ * side bevels, and a 4-band vertical lighting gradient).
+ */
+export function bevelPanelXpm(p: PanelPalette, w = FRONT_W, h = 16): string {
+  const rows: string[] = [];
+  const specStart = Math.max(6, Math.floor(w * 0.2));
+  const specEnd = w - specStart;
+  const shoulder = 4;
+  for (let y = 0; y < h; y += 1) {
+    let line = "";
+    const fillKey = y <= 3 ? "0" : y <= 7 ? "1" : y <= 11 ? "2" : "3";
+    for (let x = 0; x < w; x += 1) {
+      const edgeL = x === 0;
+      const edgeR = x === w - 1;
+      const nearL = x === 1;
+      const nearR = x === w - 2;
+      const edgeT = y === 0;
+      const edgeB = y === h - 1;
+      const nearT = y === 1;
+      const nearB = y === h - 2;
+
+      if ((edgeL || edgeR) && (edgeT || edgeB)) {
+        line += "k";
+      } else if ((edgeT && (nearL || nearR)) || (edgeB && (nearL || nearR)) || ((edgeL || edgeR) && (nearT || nearB))) {
+        line += "c";
+      } else if (edgeT) {
+        if (x >= specStart && x < specEnd) line += "S";
+        else if (x >= specStart - shoulder && x < specEnd + shoulder) line += "T";
+        else line += "H";
+      } else if (edgeB) {
+        line += "B";
+      } else if (edgeL || edgeR) {
+        line += y < Math.floor(h / 2) ? "H" : "L";
+      } else if (nearT && (nearL || nearR)) {
+        line += "H";
+      } else if (nearB && (nearL || nearR)) {
+        line += "L";
+      } else {
+        line += fillKey;
+      }
+    }
+    rows.push(line);
+  }
+  return xpm(rows, {
+    k: "#000000",
+    c: p.corner,
+    S: p.spec,
+    T: p.top,
+    H: p.sideHi,
+    L: p.sideLo,
+    B: p.bot,
+    "0": p.g0,
+    "1": p.g1,
+    "2": p.g2,
+    "3": p.g3,
+  });
+}
+
+const BUSY_PANEL_XPM = bevelPanelXpm({
+  spec: "#FF6B70",
+  top: "#CC2B33",
+  sideHi: "#8F1A20",
+  sideLo: "#560D11",
+  corner: "#3B080B",
+  bot: "#470A0E",
+  g0: "#3D0A0E",
+  g1: "#2D070A",
+  g2: "#200507",
+  g3: "#160304",
+});
+
+const BROWSE_PANEL_XPM = bevelPanelXpm({
+  spec: "#647AD1",
+  top: "#3D4F91",
+  sideHi: "#2A386B",
+  sideLo: "#1C254A",
+  corner: "#141B36",
+  bot: "#161E3B",
+  g0: "#141A30",
+  g1: "#0E1222",
+  g2: "#090C17",
+  g3: "#060810",
+});
+
+const DONE_PANEL_XPM = bevelPanelXpm({
+  spec: "#7CF2AA",
+  top: "#34BD68",
+  sideHi: "#1F7E44",
+  sideLo: "#124E2A",
+  corner: "#0C361C",
+  bot: "#104223",
+  g0: "#114023",
+  g1: "#0B2E19",
+  g2: "#082112",
+  g3: "#05170C",
+});
+
+const DONE_FLASH_PANEL_XPM = bevelPanelXpm({
+  spec: "#C4FAD8",
+  top: "#5CE892",
+  sideHi: "#34BA67",
+  sideLo: "#1F7E44",
+  corner: "#14522C",
+  bot: "#196335",
+  g0: "#1D6338",
+  g1: "#154C2B",
+  g2: "#0F3820",
+  g3: "#0A2917",
+});
+
+const PAUSE_PANEL_XPM = bevelPanelXpm({
+  spec: "#FDD972",
+  top: "#DC9120",
+  sideHi: "#965E10",
+  sideLo: "#5E3908",
+  corner: "#3E2505",
+  bot: "#4D2F06",
+  g0: "#422A08",
+  g1: "#331F05",
+  g2: "#241604",
+  g3: "#1A1002",
+});
+
+const START_PANEL_XPM = bevelPanelXpm({
+  spec: "#B4C2FF",
+  top: "#686CF5",
+  sideHi: "#463CD1",
+  sideLo: "#2F288C",
+  corner: "#211C63",
+  bot: "#262075",
+  g0: "#222552",
+  g1: "#181B3E",
+  g2: "#11132E",
+  g3: "#0B0D20",
+});
+
+const CANCEL_PANEL_XPM = bevelPanelXpm({
+  spec: "#A3AABF",
+  top: "#5F677A",
+  sideHi: "#404656",
+  sideLo: "#2B303B",
+  corner: "#1F232C",
+  bot: "#242833",
+  g0: "#242834",
+  g1: "#1B1F29",
+  g2: "#141720",
+  g3: "#0E1017",
+});
+
+/** 21x8 glossy 3D beveled red "ON IT" pill with top specular rim, gradient face, and drop shadow. */
 function makeOnItPillXpm(): string {
   const glyphs: Record<string, string[]> = {
     O: ["www", "w.w", "w.w", "w.w", "www"],
@@ -58,132 +226,195 @@ function makeOnItPillXpm(): string {
   const chars = ["O", "N", " ", "I", "T"];
   const bodyRows: string[] = [];
   for (let r = 0; r < 5; r += 1) {
-    let line = "rr";
+    const bgKey = r <= 1 ? "r" : r === 2 ? "m" : "d";
+    const fgKey = r <= 2 ? "w" : "p";
+    const edgeKey = r <= 1 ? "h" : r === 2 ? "r" : "s";
+    let line = `${edgeKey}${bgKey}`;
     for (let i = 0; i < chars.length; i += 1) {
       const ch = chars[i];
-      if (i > 0 && ch !== " " && chars[i - 1] !== " ") line += "r";
+      if (i > 0 && ch !== " " && chars[i - 1] !== " ") line += bgKey;
       const g = glyphs[ch][r];
-      for (let c = 0; c < g.length; c += 1) line += g.charAt(c) === "w" ? "w" : "r";
+      for (let c = 0; c < g.length; c += 1) line += g.charAt(c) === "w" ? fgKey : bgKey;
     }
-    line += "rr";
+    line += `${bgKey}${r <= 2 ? "d" : "s"}`;
     bodyRows.push(line);
   }
   const w = bodyRows[0].length;
-  const cap = `.${"r".repeat(w - 2)}.`;
-  return xpm([cap, ...bodyRows, cap], { r: BUSY_RED, w: WHITE });
+  const topCap = `.h${"H".repeat(w - 4)}h.`;
+  const botCap = `.c${"s".repeat(w - 4)}c.`;
+  const shadow = `..${"k".repeat(w - 4)}..`;
+  return xpm([topCap, ...bodyRows, botCap, shadow], {
+    H: "#FF948F",
+    h: "#FF6863",
+    r: "#F23832",
+    m: "#D92226",
+    d: "#B5141A",
+    s: "#7D0B10",
+    c: "#4F0609",
+    k: "#140203",
+    w: "#FFFFFF",
+    p: "#FFE2E0",
+  });
 }
 
 const ON_IT_PILL_XPM = makeOnItPillXpm();
 
-/** 6x6 Linear emblem for loading/empty states. */
+/** 7x7 3D shaded Linear orb emblem (matching icon_front_8x8 lighting). */
 const LINEAR_MARK_XPM = xpm(
   [
-    "..hh..",
-    ".bbhh.",
-    "s.bbhh",
-    ".s.bbb",
-    "s.s.b.",
-    "..s...",
+    "..hHH..",
+    ".hbbHH.",
+    "s.bbbHb",
+    "b..bbbb",
+    "sb..bbd",
+    ".ds..d.",
+    "..dsd..",
   ],
-  { h: "#A5B4FC", b: "#6366F1", s: "#4338CA" },
+  {
+    H: "#C7D2FE",
+    h: "#9BA8FC",
+    b: "#6366F1",
+    d: "#4338CA",
+    s: "#2E268A",
+  },
 );
 
-/** 6x5 green checkmark for All Clear / Done states. */
+/** 7x7 glossy 3D emerald checkmark badge for All Clear / Done states. */
 const CHECK_MARK_XPM = xpm(
   [
-    ".....g",
-    "....gg",
-    "g..gg.",
-    "gggg..",
-    ".gg...",
+    "..hHH..",
+    ".hgggH.",
+    "hggggwg",
+    "ggwggwd",
+    "ggwwgdd",
+    ".dgwdd.",
+    "..ddd..",
   ],
-  { g: DONE_GREEN },
+  {
+    H: "#9BF7BE",
+    h: "#60E692",
+    g: "#34BD68",
+    d: "#19753B",
+    w: "#FFFFFF",
+  },
 );
 
-/** 11x9 white checkmark badge for the back OLED celebration screen. */
+/** 13x13 shaded 3D greyscale checkmark medallion for the back OLED celebration screen. */
 const BACK_CHECK_XPM = xpm(
   [
-    ".........ww",
-    "........www",
-    ".......www.",
-    "ww....www..",
-    "www..www...",
-    ".wwwwww....",
-    "..wwww.....",
-    "...ww......",
-    "...........",
+    "....HHHHH....",
+    "..HHhhhhhll..",
+    ".Hhhllllllld.",
+    ".hllllllllld.",
+    "HlllllllWWldd",
+    "hllllllWWWldd",
+    "llWWllWWWlldd",
+    "llWWWWWWllldd",
+    ".llWWWWllldd.",
+    ".dllWWlllddd.",
+    "..ddllllddd..",
+    "....ddddd....",
+    ".............",
   ],
-  { w: "#FFFFFF" },
+  {
+    H: "#FFFFFF",
+    h: "#E0E0E0",
+    l: "#9A9A9A",
+    d: "#484848",
+    W: "#FFFFFF",
+  },
 );
 
 /** Total frames in the Task Done front-screen celebration (0..5 animated, 6 settle/hold). */
 export const CELEBRATION_FRAMES = 7;
 
 const CONFETTI_COLORS: Record<string, string> = {
-  g: "#3FC069",
+  H: "#A6F9C6",
+  h: "#60E692",
+  g: "#34BD68",
+  d: "#1B7A3E",
+  s: "#0D4220",
   w: "#FFFFFF",
-  y: "#FACC15",
-  i: "#818CF8",
-  r: "#F2453D",
-  c: "#38BDF8",
+  W: "#DCFCE7",
+  y: "#FDE047",
+  Y: "#A16207",
+  i: "#A5B4FC",
+  I: "#4338CA",
+  r: "#FF7873",
+  R: "#991B1B",
+  c: "#7DD3FC",
+  C: "#0369A1",
 };
 
-/** [x0, y0, vx, vy, colorKey] confetti particles bursting across the 72x16 LED matrix. */
-const CONFETTI_PARTICLES: ReadonlyArray<readonly [number, number, number, number, string]> = [
-  [10, 7, -1.6, -2.2, "y"],
-  [12, 6, 1.4, -2.6, "c"],
-  [16, 8, 2.8, -1.8, "i"],
-  [22, 6, -1.2, -2.4, "r"],
-  [28, 7, 1.8, -2.5, "y"],
-  [34, 8, -2.1, -2.0, "g"],
-  [36, 5, 0.5, -2.8, "w"],
-  [40, 7, 2.3, -2.2, "c"],
-  [46, 8, -1.5, -2.1, "i"],
-  [50, 6, 1.9, -2.5, "y"],
-  [56, 7, 2.4, -1.9, "r"],
-  [60, 6, -1.8, -2.3, "g"],
-  [64, 8, 1.5, -2.0, "c"],
-  [18, 10, -2.4, -1.4, "w"],
-  [32, 10, 2.5, -1.5, "y"],
-  [48, 10, -2.2, -1.6, "r"],
-  [58, 10, 2.1, -1.3, "i"],
-  [66, 5, -1.4, -2.1, "w"],
+/** 12x12 glossy 3D emerald medallion background on the left of the Task Done celebration. */
+const MEDALLION_ROWS: readonly string[] = [
+  "....hHHH....",
+  "..hHhhhhhH..",
+  ".Hhhggggghg.",
+  ".hggggggggd.",
+  "hggggggggggd",
+  "gggggggggggd",
+  "ggggggggggdd",
+  "gggggggggddd",
+  ".gggggggddd.",
+  ".dgggggdddd.",
+  "..ddggdddd..",
+  "....ssss....",
 ];
 
-/** Progressive 10x8 checkmark pixels (drawn in stages across frames 0..2, steady on 3..6). */
-const CHECK_STAGE_PIXELS: ReadonlyArray<ReadonlyArray<readonly [number, number, string]>> = [
+/** [x0, y0, vx, vy, coreColor, trailColor] 2-tone glowing confetti particles. */
+const CONFETTI_PARTICLES: ReadonlyArray<readonly [number, number, number, number, string, string]> = [
+  [12, 7, -1.4, -2.2, "y", "Y"],
+  [14, 6, 1.5, -2.6, "c", "C"],
+  [18, 8, 2.7, -1.8, "i", "I"],
+  [24, 6, -1.2, -2.4, "r", "R"],
+  [29, 7, 1.8, -2.5, "y", "Y"],
+  [35, 8, -2.0, -2.0, "h", "d"],
+  [37, 5, 0.5, -2.8, "w", "c"],
+  [41, 7, 2.3, -2.2, "c", "C"],
+  [46, 8, -1.5, -2.1, "i", "I"],
+  [50, 6, 1.9, -2.5, "y", "Y"],
+  [56, 7, 2.4, -1.9, "r", "R"],
+  [60, 6, -1.8, -2.3, "h", "d"],
+  [64, 8, 1.4, -2.0, "c", "C"],
+  [19, 10, -2.2, -1.4, "w", "i"],
+  [33, 10, 2.4, -1.5, "y", "Y"],
+  [48, 10, -2.1, -1.6, "r", "R"],
+  [58, 10, 2.0, -1.3, "i", "I"],
+  [65, 5, -1.3, -2.1, "w", "y"],
+];
+
+/** Progressive white embossed checkmark pixels inside the 12x12 medallion (x=1..12, y=2..13). */
+const CHECK_STAGE_PIXELS: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
   // Stage 0: left downward stroke
   [
-    [2, 7, "g"],
-    [2, 8, "g"],
-    [3, 8, "g"],
-    [3, 9, "g"],
-    [4, 9, "g"],
-    [4, 10, "g"],
+    [3, 8],
+    [4, 8],
+    [4, 9],
+    [5, 9],
+    [5, 10],
   ],
   // Stage 1: vertex and lower upward stroke
   [
-    [5, 10, "g"],
-    [5, 11, "g"],
-    [6, 9, "g"],
-    [6, 10, "g"],
-    [7, 8, "g"],
-    [7, 9, "g"],
+    [6, 10],
+    [6, 9],
+    [7, 9],
+    [7, 8],
+    [8, 8],
   ],
   // Stage 2: upper tip
   [
-    [8, 7, "g"],
-    [8, 8, "g"],
-    [9, 6, "g"],
-    [9, 7, "g"],
-    [10, 5, "g"],
-    [10, 6, "g"],
+    [8, 7],
+    [9, 7],
+    [9, 6],
+    [10, 6],
+    [10, 5],
   ],
 ];
 
 /**
- * Generates a 72x16 XPM2 frame for the Task Done celebration:
- * progressive emerald checkmark draw-in + colorful RGB pixel confetti burst.
+ * Generates a 72x16 XPM2 overlay for the Task Done celebration:
+ * 3D glossy emerald medallion with progressive embossed checkmark + 2-tone glowing pixel confetti.
  */
 export function celebrationXpm(frame: number): string {
   const f = Math.max(0, Math.min(frame, CELEBRATION_FRAMES - 1));
@@ -198,38 +429,56 @@ export function celebrationXpm(frame: number): string {
     if (x >= 0 && x < FRONT_W && y >= 0 && y < 16) grid[y][x] = ch;
   };
 
-  // Confetti burst on animated frames 0..5 (clear on settle frame 6)
+  // 2-tone shaded confetti burst on animated frames 0..5 (clear on settle frame 6)
   if (f < CELEBRATION_FRAMES - 1) {
     for (let i = 0; i < CONFETTI_PARTICLES.length; i += 1) {
       const p = CONFETTI_PARTICLES[i];
-      // Subtle twinkle: drop a few particles on the tail frame so confetti fades naturally.
       if (f === 5 && i % 2 === 0) continue;
       const t = f + 0.5;
       const px = Math.round(p[0] + p[2] * t);
       const py = Math.round(p[1] + p[3] * t + 0.48 * t * t);
+      // Soft tinted trailing pixel behind the glowing core (like built-in finished_confetti).
+      if (f <= 3) {
+        const tx = Math.round(p[0] + p[2] * (t - 0.55));
+        const ty = Math.round(p[1] + p[3] * (t - 0.55) + 0.48 * (t - 0.55) * (t - 0.55));
+        put(tx, ty, p[5]);
+      }
       put(px, py, p[4]);
-      // Make a handful of early burst particles 2px wide for extra pop on frames 0..2.
-      if (f <= 2 && i % 3 === 0) put(px + 1, py, p[4]);
     }
   }
 
-  // Progressive checkmark draw-in
+  // Glossy 3D emerald medallion on the left (x=1..12, y=2..13)
+  for (let my = 0; my < MEDALLION_ROWS.length; my += 1) {
+    const row = MEDALLION_ROWS[my];
+    for (let mx = 0; mx < row.length; mx += 1) {
+      const ch = row.charAt(mx);
+      if (ch !== ".") put(1 + mx, 2 + my, ch);
+    }
+  }
+
+  // Embossed shadow + crisp white progressive checkmark inside medallion
   const maxStage = Math.min(f, CHECK_STAGE_PIXELS.length - 1);
   for (let s = 0; s <= maxStage; s += 1) {
     const pts = CHECK_STAGE_PIXELS[s];
     for (let i = 0; i < pts.length; i += 1) {
-      put(pts[i][0], pts[i][1], pts[i][2]);
+      put(pts[i][0], pts[i][1] + 1, "s");
+    }
+  }
+  for (let s = 0; s <= maxStage; s += 1) {
+    const pts = CHECK_STAGE_PIXELS[s];
+    for (let i = 0; i < pts.length; i += 1) {
+      put(pts[i][0], pts[i][1], "w");
     }
   }
 
-  // Brief white glint around the checkmark tip when it completes on frame 2
+  // Specular sparkle around medallion rim on frames 0 and 2
   if (f === 2) {
-    put(10, 4, "w");
-    put(11, 5, "w");
-    put(9, 5, "w");
+    put(11, 3, "w");
+    put(12, 4, "W");
+    put(2, 3, "w");
   } else if (f === 0) {
-    put(1, 6, "w");
-    put(5, 11, "w");
+    put(1, 5, "w");
+    put(6, 13, "W");
   }
 
   const rows: string[] = [];
@@ -237,63 +486,97 @@ export function celebrationXpm(frame: number): string {
   return xpm(rows, CONFETTI_COLORS);
 }
 
-/** 5x5 priority icon with distinct shape and color so priority never relies on color alone. */
+/** 6x6 3D shaded priority sprite with distinct silhouette + top-lit bevel shading. */
 export function priorityXpm(priority: Priority): string {
   switch (priority) {
     case 1:
       return xpm(
         [
-          ".rrr.",
-          "rrwrr",
-          "rrwrr",
-          "rrrrr",
-          ".rwr.",
+          ".hHHh.",
+          "hrrwrr",
+          "rrrwrr",
+          "ddrrdd",
+          "dsdwds",
+          ".ssss.",
         ],
-        { r: "#F2453D", w: "#FFFFFF" },
+        {
+          H: "#FF9B96",
+          h: "#FF6863",
+          r: "#F23530",
+          d: "#B8141A",
+          s: "#73090D",
+          w: "#FFFFFF",
+        },
       );
     case 2:
       return xpm(
         [
-          "....o",
-          "....o",
-          "..o.o",
-          "..o.o",
-          "o.o.o",
+          "....HH",
+          "....oo",
+          "..H.oo",
+          "..o.dd",
+          "H.o.dd",
+          "d.d.ss",
         ],
-        { o: "#F5A623" },
+        {
+          H: "#FDE68A",
+          o: "#F59E0B",
+          d: "#B45309",
+          s: "#78350F",
+        },
       );
     case 3:
       return xpm(
         [
-          "....d",
-          "....d",
-          "..y.d",
-          "..y.d",
-          "y.y.d",
+          "....t.",
+          "....m.",
+          "..H.m.",
+          "..y.b.",
+          "H.y.b.",
+          "d.d.b.",
         ],
-        { y: "#EAB308", d: "#3C4048" },
+        {
+          H: "#FEF08A",
+          y: "#EAB308",
+          d: "#854D0E",
+          t: "#464F69",
+          m: "#2B3145",
+          b: "#1A1E2B",
+        },
       );
     case 4:
       return xpm(
         [
-          "....d",
-          "....d",
-          "..d.d",
-          "..d.d",
-          "b.d.d",
+          "....t.",
+          "....m.",
+          "..t.m.",
+          "..m.b.",
+          "H.b.b.",
+          "d.b.b.",
         ],
-        { b: "#7C93B0", d: "#3C4048" },
+        {
+          H: "#BAE6FD",
+          d: "#3B82F6",
+          t: "#464F69",
+          m: "#2B3145",
+          b: "#1A1E2B",
+        },
       );
     default:
       return xpm(
         [
-          ".....",
-          ".....",
-          ".ggg.",
-          ".....",
-          ".....",
+          "......",
+          "......",
+          ".hhhh.",
+          ".mmmm.",
+          ".ssss.",
+          "......",
         ],
-        { g: "#6B7280" },
+        {
+          h: "#8E96A8",
+          m: "#565E70",
+          s: "#2B303D",
+        },
       );
   }
 }
@@ -490,11 +773,12 @@ export interface AppScreenState {
 
 function progressBar(index: number, total: number, color: string): Element[] {
   if (total <= 1) return [];
-  const segW = Math.max(6, Math.round(FRONT_W / total));
-  const maxX = FRONT_W - segW;
-  const x = Math.round((index / (total - 1)) * maxX);
+  const trackW = FRONT_W - 4;
+  const segW = Math.max(6, Math.round(trackW / total));
+  const maxX = trackW - segW;
+  const x = 2 + Math.round((index / (total - 1)) * maxX);
   return [
-    fRect("f_track", 0, 15, FRONT_W, 1, TRACK_BG, 1),
+    fRect("f_track", 2, 15, trackW, 1, TRACK_BG, 1),
     fRect("f_thumb", x, 15, segW, 1, color, 2),
   ];
 }
@@ -503,14 +787,14 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
   const celeb = s.celebration ?? null;
   if (celeb !== null) {
     const f = Math.max(0, Math.min(celeb.frame, CELEBRATION_FRAMES - 1));
-    const bg = f === 0 ? "#124826FF" : f === 1 ? "#0E3B1FFF" : DONE_BG;
+    const panel = f === 0 ? DONE_FLASH_PANEL_XPM : DONE_PANEL_XPM;
     const headline =
       f === 0
         ? "DONE!"
         : celeb.extraCount > 0
           ? `${celeb.extraCount + 1} Done!`
           : `Done ${celeb.identifier}`;
-    const headlineColor = f === 0 ? WHITE : DONE_GREEN;
+    const headlineColor = f === 0 ? WHITE : DONE_TEXT;
     const subline =
       f === 0
         ? " "
@@ -519,9 +803,9 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
           : celeb.title;
     return {
       elements: [
-        fRect("f_bg", 0, 0, FRONT_W, 16, bg, 0),
-        fText("f_l1", headline, 13, 0, headlineColor, { width: FRONT_W - 14, ...SCROLL }),
-        fText("f_l2", subline, 13, 8, WHITE, { width: FRONT_W - 14, ...SCROLL }),
+        fXpm("f_bg", panel, 0, 0, 0),
+        fText("f_l1", headline, 15, 0, headlineColor, { width: FRONT_W - 17, ...SCROLL }),
+        fText("f_l2", subline, 15, 8, WHITE, { width: FRONT_W - 17, ...SCROLL }),
         fXpm("f_anim", celebrationXpm(f), 0, 0, 3),
       ],
       led: f === 0 ? DONE_GREEN : null,
@@ -529,18 +813,23 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
   }
 
   if (s.toast !== null) {
-    const bg = s.toast.kind === "done" ? DONE_BG : s.toast.kind === "error" ? BUSY_BG : "#161B2EFF";
+    const panel =
+      s.toast.kind === "done"
+        ? DONE_PANEL_XPM
+        : s.toast.kind === "error"
+          ? BUSY_PANEL_XPM
+          : START_PANEL_XPM;
     const accent =
-      s.toast.kind === "done" ? DONE_GREEN : s.toast.kind === "error" ? BUSY_RED : LINEAR_INDIGO;
-    const elements: Element[] = [fRect("f_bg", 0, 0, FRONT_W, 16, bg, 0)];
+      s.toast.kind === "done" ? DONE_TEXT : s.toast.kind === "error" ? BUSY_RED : START_INDIGO;
+    const elements: Element[] = [fXpm("f_bg", panel, 0, 0, 0)];
     if (s.toast.kind === "done") {
-      elements.push(fXpm("f_ico", CHECK_MARK_XPM, 2, 2, 2));
-      elements.push(fText("f_l1", s.toast.title, 10, 0, accent, { width: 61, ...SCROLL }));
+      elements.push(fXpm("f_ico", CHECK_MARK_XPM, 3, 2, 2));
+      elements.push(fText("f_l1", s.toast.title, 12, 0, accent, { width: 58, ...SCROLL }));
     } else {
-      elements.push(fText("f_l1", s.toast.title, 2, 0, accent, { width: 68, ...SCROLL }));
+      elements.push(fText("f_l1", s.toast.title, 3, 0, accent, { width: 66, ...SCROLL }));
     }
     if (s.toast.subtitle !== "") {
-      elements.push(fText("f_l2", s.toast.subtitle, 2, 7, WHITE, { width: 68, ...SCROLL }));
+      elements.push(fText("f_l2", s.toast.subtitle, 3, 7, WHITE, { width: 66, ...SCROLL }));
     }
     return { elements, led: s.toast.kind === "done" ? DONE_GREEN : null };
   }
@@ -548,8 +837,9 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
   if (!s.configured) {
     return {
       elements: [
+        fXpm("f_bg", START_PANEL_XPM, 0, 0, 0),
         fText("f_l1", "ADD LINEAR KEY", FRONT_W / 2, 0, WHITE, { align: "top_mid" }),
-        fText("f_l2", "SEE BACK SCREEN", FRONT_W / 2, 7, GREY, { align: "top_mid" }),
+        fText("f_l2", "SEE BACK SCREEN", FRONT_W / 2, 7, START_INDIGO, { align: "top_mid" }),
       ],
       led: null,
     };
@@ -558,8 +848,9 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
   if (s.authError) {
     return {
       elements: [
+        fXpm("f_bg", BUSY_PANEL_XPM, 0, 0, 0),
         fText("f_l1", "CHECK API KEY", FRONT_W / 2, 0, BUSY_RED, { align: "top_mid" }),
-        fText("f_l2", "SEE BACK SCREEN", FRONT_W / 2, 7, GREY, { align: "top_mid" }),
+        fText("f_l2", "SEE BACK SCREEN", FRONT_W / 2, 7, BUSY_SUB, { align: "top_mid" }),
       ],
       led: null,
     };
@@ -568,9 +859,10 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
   if (s.busyAction !== "") {
     return {
       elements: [
-        fXpm("f_ico", LINEAR_MARK_XPM, 2, 2, 2),
-        fText("f_l1", s.busyAction, 10, 0, WHITE, { width: 60 }),
-        fText("f_l2", "Syncing Linear...", 2, 7, GREY, { width: 68 }),
+        fXpm("f_bg", START_PANEL_XPM, 0, 0, 0),
+        fXpm("f_ico", LINEAR_MARK_XPM, 3, 2, 2),
+        fText("f_l1", s.busyAction, 12, 0, WHITE, { width: 57 }),
+        fText("f_l2", "Syncing Linear...", 3, 7, START_INDIGO, { width: 66 }),
       ],
       led: null,
     };
@@ -579,17 +871,17 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
   if (s.confirm !== null) {
     const idx = Math.min(Math.max(s.confirm.selectedIndex, 0), s.confirm.options.length - 1);
     const opt = s.confirm.options[idx];
-    const bg =
+    const panel =
       opt.action === "done"
-        ? DONE_BG
+        ? DONE_PANEL_XPM
         : opt.action === "pause"
-          ? PAUSE_BG
+          ? PAUSE_PANEL_XPM
           : opt.action === "start"
-            ? START_BG
-            : CANCEL_BG;
+            ? START_PANEL_XPM
+            : CANCEL_PANEL_XPM;
     const accent =
       opt.action === "done"
-        ? DONE_GREEN
+        ? DONE_TEXT
         : opt.action === "pause"
           ? PAUSE_AMBER
           : opt.action === "start"
@@ -598,9 +890,9 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
     const step = `${idx + 1}/${s.confirm.options.length}`;
     return {
       elements: [
-        fRect("f_bg", 0, 0, FRONT_W, 16, bg, 0),
-        fText("f_l1", s.confirm.issue.identifier, 2, 0, WHITE, { width: 50 }),
-        fText("f_step", step, FRONT_W - 2, 0, GREY, { align: "top_right" }),
+        fXpm("f_bg", panel, 0, 0, 0),
+        fText("f_l1", s.confirm.issue.identifier, 3, 0, WHITE, { width: 48 }),
+        fText("f_step", step, FRONT_W - 3, 0, GREY, { align: "top_right" }),
         fText("f_opt", `< ${opt.label} >`, FRONT_W / 2, 7, accent, { align: "top_mid" }),
       ],
       led: null,
@@ -610,9 +902,10 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
   if (!s.loaded && s.issues.length === 0) {
     return {
       elements: [
-        fXpm("f_ico", LINEAR_MARK_XPM, 2, 2, 2),
-        fText("f_l1", "Linear", 10, 0, WHITE),
-        fText("f_l2", "Loading...", 2, 7, GREY),
+        fXpm("f_bg", BROWSE_PANEL_XPM, 0, 0, 0),
+        fXpm("f_ico", LINEAR_MARK_XPM, 3, 2, 2),
+        fText("f_l1", "Linear", 12, 0, WHITE),
+        fText("f_l2", "Loading...", 3, 7, GREY),
       ],
       led: null,
     };
@@ -622,31 +915,33 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
     if (s.error !== "") {
       return {
         elements: [
-          fText("f_l1", "Offline", 2, 0, BUSY_RED),
-          fText("f_l2", s.error, 2, 7, GREY, { width: 68, ...SCROLL }),
+          fXpm("f_bg", BUSY_PANEL_XPM, 0, 0, 0),
+          fText("f_l1", "Offline", 3, 0, BUSY_RED),
+          fText("f_l2", s.error, 3, 7, BUSY_SUB, { width: 66, ...SCROLL }),
         ],
         led: null,
       };
     }
     return {
       elements: [
-        fXpm("f_ico", CHECK_MARK_XPM, 2, 2, 2),
-        fText("f_l1", "All clear", 10, 0, DONE_GREEN),
-        fText("f_l2", "No open issues", 2, 7, GREY),
+        fXpm("f_bg", DONE_PANEL_XPM, 0, 0, 0),
+        fXpm("f_ico", CHECK_MARK_XPM, 3, 2, 2),
+        fText("f_l1", "All clear", 12, 0, DONE_TEXT),
+        fText("f_l2", "No open issues", 3, 7, LIGHT),
       ],
       led: null,
     };
   }
 
-  // Active "ON IT" view: prominent red ON IT pill + acquired Linear issue code + scrolling title.
+  // Active "ON IT" view: 3D beveled crimson plaque + glossy ON IT pill + issue code + scrolling title.
   if (s.active !== null && !s.browsing) {
     const issue = s.active;
     return {
       elements: [
-        fRect("f_bg", 0, 0, FRONT_W, 16, BUSY_BG, 0),
-        fXpm("f_pill", ON_IT_PILL_XPM, 1, 1, 2),
-        fText("f_code", issue.identifier, 24, 0, WHITE, { width: FRONT_W - 25, ...SCROLL }),
-        fText("f_title", issue.title, 2, 8, BUSY_SUB, { width: FRONT_W - 4, ...SCROLL }),
+        fXpm("f_bg", BUSY_PANEL_XPM, 0, 0, 0),
+        fXpm("f_pill", ON_IT_PILL_XPM, 2, 1, 2),
+        fText("f_code", issue.identifier, 25, 0, WHITE, { width: FRONT_W - 27, ...SCROLL }),
+        fText("f_title", issue.title, 3, 8, BUSY_SUB, { width: FRONT_W - 6, ...SCROLL }),
       ],
       led: null,
     };
@@ -663,13 +958,13 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
   const countColor = isCurrent ? BUSY_RED : GREY;
 
   const elements: Element[] = [
-    // Always keep f_bg present (black when non-active) so scrolling between active/inactive issues needs no DELETE round-trip.
-    fRect("f_bg", 0, 0, FRONT_W, 15, isCurrent ? BUSY_BG : "#000000FF", 0),
-    fXpm("f_pri", priorityXpm(issue.priority), 1, 2, 2),
-    fText("f_code", issue.identifier, 8, 0, WHITE, { width: 40 }),
-    fText("f_pos", countLabel, FRONT_W - 1, 0, countColor, { align: "top_right" }),
-    fText("f_title", issue.title, 1, 7, isStarted ? BUSY_SUB : LIGHT, {
-      width: FRONT_W - 2,
+    // Always keep f_bg as a precomputed 3D beveled xpmbitmap so scrolling needs zero DELETE round-trips.
+    fXpm("f_bg", isCurrent ? BUSY_PANEL_XPM : BROWSE_PANEL_XPM, 0, 0, 0),
+    fXpm("f_pri", priorityXpm(issue.priority), 2, 2, 2),
+    fText("f_code", issue.identifier, 9, 0, WHITE, { width: 39 }),
+    fText("f_pos", countLabel, FRONT_W - 2, 0, countColor, { align: "top_right" }),
+    fText("f_title", issue.title, 2, 7, isStarted ? BUSY_SUB : LIGHT, {
+      width: FRONT_W - 4,
       ...SCROLL,
     }),
     ...progressBar(idx, s.issues.length, isCurrent ? BUSY_RED : LINEAR_INDIGO),
@@ -705,11 +1000,11 @@ export function backFrame(s: AppScreenState): Element[] {
         display: "back",
         align: "top_left",
         x: 0,
-        y: 16,
+        y: 14,
         data: BACK_CHECK_XPM,
         z_index: 2,
       } as Element,
-      bText("b_code", celeb.identifier, 15, 16, "bold", BACK_WHITE),
+      bText("b_code", celeb.identifier, 16, 16, "bold", BACK_WHITE),
       bText("b_l1", lines[0], 0, 30, "normal", BACK_WHITE),
       bText("b_l2", lines.length > 1 ? lines[1] : " ", 0, 42, "normal", BACK_LIGHT),
       bText("b_hint", "Press any key", 0, 68, "small", BACK_GREY),
@@ -754,7 +1049,10 @@ export function backFrame(s: AppScreenState): Element[] {
       const opt = s.confirm.options[i];
       const y = 28 + i * 12;
       const selected = i === idx;
-      if (selected) elements.push(bRect(`b_sel_${i}`, 0, y + 2, 2, 7, BACK_WHITE));
+      if (selected) {
+        elements.push(bRect(`b_row_${i}`, 0, y - 1, BACK_W, 11, BACK_ROW_HI));
+        elements.push(bRect(`b_sel_${i}`, 0, y + 1, 2, 7, BACK_WHITE));
+      }
       elements.push(
         bText(`b_opt_${i}`, opt.label, 5, y, selected ? "bold" : "normal", selected ? BACK_WHITE : BACK_GREY),
       );
