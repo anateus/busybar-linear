@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { configFrom } from "../src/config.ts";
+import { configFrom, normalizeOpenerUrl } from "../src/config.ts";
 import {
   bucketNeedingMore,
   fetchInitialIssues,
   fetchMoreBucket,
   fetchTeamWorkflowStates,
+  issueDeepLink,
   mergeIssues,
   pickActiveIssue,
   pickWorkflowState,
@@ -124,6 +125,7 @@ test("GraphQL client sends Linear personal API key without Bearer and parses buc
     return new Response(
       JSON.stringify({
         data: {
+          organization: { urlKey: "acme-co" },
           viewer: {
             started: {
               nodes: [
@@ -186,6 +188,7 @@ test("GraphQL client sends Linear personal API key without Bearer and parses buc
   assert.ok(seenBody.includes("BusyBarInitial"));
   assert.equal(res.error, "");
   assert.equal(res.authError, false);
+  assert.equal(res.workspace, "acme-co");
   assert.equal(res.teamStates["t-1"]?.length, 3);
   assert.equal(pickWorkflowState(res.teamStates["t-1"], "unstarted")?.id, "st-0");
   assert.equal(pickWorkflowState(res.teamStates["t-1"], "started")?.id, "st-1");
@@ -204,6 +207,7 @@ test("GraphQL client sends Linear personal API key without Bearer and parses buc
     new Response(
       JSON.stringify({
         data: {
+          organization: { urlKey: "acme-co" },
           viewer: {
             assignedIssues: {
               nodes: [
@@ -289,15 +293,35 @@ test("GraphQL client sends Linear personal API key without Bearer and parses buc
   assert.equal(failed.authError, true);
 });
 
-test("configFrom parses Linear settings and demo mode", () => {
+test("issueDeepLink formats linear:// URLs and rejects invalid segments", () => {
+  assert.equal(issueDeepLink("acme-co", "ENG-412"), "linear://acme-co/issue/ENG-412");
+  assert.equal(issueDeepLink("  my.org ", " OPS-7 "), "linear://my.org/issue/OPS-7");
+  assert.equal(issueDeepLink("", "ENG-412"), null);
+  assert.equal(issueDeepLink("acme", ""), null);
+  assert.equal(issueDeepLink("../evil", "ENG-1"), null);
+  assert.equal(issueDeepLink("acme", "ENG-1/extra"), null);
+  assert.equal(issueDeepLink("acme", "ENG-1;id"), null);
+});
+
+test("configFrom and normalizeOpenerUrl parse Linear and computer opener settings", () => {
   const demo = configFrom({
     linear: { api_key: " demo ", include_backlog: false },
     general: { refresh_minutes: "10", sound: false },
+    computer: { opener_url: " 10.0.4.19:47821 ", opener_token: " sec-123 " },
   });
   assert.equal(demo.demo, true);
   assert.equal(demo.includeBacklog, false);
   assert.equal(demo.refreshMinutes, 10);
   assert.equal(demo.sound, false);
+  assert.equal(demo.openerUrl, "http://10.0.4.19:47821/open");
+  assert.equal(demo.openerToken, "sec-123");
+
+  assert.equal(normalizeOpenerUrl(""), "");
+  assert.equal(normalizeOpenerUrl("http://10.0.4.19:47821"), "http://10.0.4.19:47821/open");
+  assert.equal(normalizeOpenerUrl("http://10.0.4.19:47821/"), "http://10.0.4.19:47821/open");
+  assert.equal(normalizeOpenerUrl("http://10.0.4.19:47821/custom"), "http://10.0.4.19:47821/custom");
+  assert.equal(normalizeOpenerUrl("https://mac.local:8443/open"), "https://mac.local:8443/open");
+  assert.equal(normalizeOpenerUrl("file:///etc/passwd"), "");
 
   const defaults = configFrom(null);
   assert.equal(defaults.apiKey, "");
@@ -305,4 +329,6 @@ test("configFrom parses Linear settings and demo mode", () => {
   assert.equal(defaults.includeBacklog, true);
   assert.equal(defaults.refreshMinutes, 5);
   assert.equal(defaults.sound, true);
+  assert.equal(defaults.openerUrl, "");
+  assert.equal(defaults.openerToken, "");
 });

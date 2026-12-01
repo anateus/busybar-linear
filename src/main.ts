@@ -5,8 +5,8 @@
  *
  * Controls:
  *   Scroll Wheel : step through assigned issues one by one (most -> least urgent)
- *   Start        : mark active In Progress issue Done; when browsing an open issue, start it
- *   OK           : mark focused issue In Progress (or return to Active view if already active)
+ *   Start        : open action menu (DONE / PAUSE / BACK for active, START / BACK for open)
+ *   OK           : open displayed issue on linked computer via linear:// (confirms inside menus)
  *   Hold OK      : refresh issues from Linear immediately
  *   Back         : return to Active BUSY view while browsing, or exit the app
  */
@@ -23,6 +23,7 @@ import {
   fetchInitialIssues,
   fetchMoreBucket,
   fetchTeamWorkflowStates,
+  issueDeepLink,
   mergeIssues,
   pickActiveIssue,
   pickWorkflowState,
@@ -32,6 +33,7 @@ import {
   type Issue,
   type WorkflowStateNode,
 } from "./linear.ts";
+import { sendOpenUrl } from "./opener.ts";
 import {
   backFrame,
   frontFrame,
@@ -63,7 +65,15 @@ const LOAD_MORE_DELAY_MS = 300;
 const RETRY_MIN = [1, 3, 10];
 
 let config: Config = configFrom(null);
-let stored: StoredState = { keyHash: "", updated: 0, activeId: null, issues: [], teamStates: {} };
+let stored: StoredState = {
+  keyHash: "",
+  updated: 0,
+  workspace: "",
+  activeId: null,
+  issues: [],
+  teamStates: {},
+};
+let workspace = "";
 let issues: Issue[] = [];
 let buckets: BucketCursor[] = [];
 let teamStates: Record<string, WorkflowStateNode[]> = {};
@@ -77,6 +87,7 @@ let syncing = false;
 let loadingMore = false;
 let busyAction = "";
 let mutating = false;
+let opening = false;
 let nextSyncAt = 0;
 let failures = 0;
 let lastInput = 0;
@@ -140,6 +151,7 @@ function persist(updated: number): void {
   stored = {
     keyHash: stored.keyHash,
     updated,
+    workspace,
     activeId,
     issues,
     teamStates,
@@ -325,6 +337,7 @@ async function syncIssues(force = false): Promise<void> {
 
   if (config.demo) {
     if (!loaded || force) {
+      workspace = "demo";
       issues = demoIssues();
       buckets = [];
       const grabbed = pickActiveIssue(issues, activeId);
@@ -349,6 +362,7 @@ async function syncIssues(force = false): Promise<void> {
     const res = await fetchInitialIssues(config.apiKey, config.includeBacklog);
     if (res.error === "") {
       const prevFocusedId = issues[selectedIndex]?.id ?? null;
+      if (res.workspace !== "") workspace = res.workspace;
       issues = res.issues;
       buckets = res.buckets;
       for (const tid in res.teamStates) {
@@ -643,6 +657,40 @@ async function pauseIssue(issue: Issue): Promise<void> {
   }
 }
 
+async function openOnComputer(issue: Issue): Promise<void> {
+  if (opening || mutating) return;
+  opening = true;
+  try {
+    if (config.openerUrl === "") {
+      // Pick up opener settings saved after app launch without requiring a restart.
+      const fresh = configFrom(await loadValues());
+      if (fresh.openerUrl !== "") {
+        config = { ...config, openerUrl: fresh.openerUrl, openerToken: fresh.openerToken };
+      }
+    }
+    if (config.openerUrl === "") {
+      showToast({ kind: "error", title: "No computer set", subtitle: "Set Opener URL" }, 2400);
+      return;
+    }
+    const url = issueDeepLink(workspace, issue.identifier);
+    if (url === null) {
+      showToast({ kind: "error", title: "No workspace", subtitle: "Hold OK to sync" }, 2200);
+      return;
+    }
+    const res = await sendOpenUrl(config.openerUrl, config.openerToken, url);
+    if (res.ok) {
+      showToast({ kind: "info", title: `Opened ${issue.identifier}`, subtitle: "On computer" }, 1800);
+    } else {
+      showToast({ kind: "error", title: "Open failed", subtitle: res.error }, 2400);
+    }
+  } catch (e) {
+    report(e);
+    showToast({ kind: "error", title: "Open failed", subtitle: "Check link" }, 2400);
+  } finally {
+    opening = false;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Input handling
 
@@ -724,7 +772,13 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
     if (config.apiKey === "") return;
     lastInput = 0;
     showToast({ kind: "info", title: "Syncing Linear", subtitle: "Fetching My Issues" }, 1800);
-    void syncIssues(true);
+    void loadValues().then((values) => {
+      if (values !== null) {
+        const fresh = configFrom(values);
+        config = { ...config, openerUrl: fresh.openerUrl, openerToken: fresh.openerToken };
+      }
+      void syncIssues(true);
+    });
     return;
   }
 
@@ -762,18 +816,8 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
   }
 
   if (event.key === "ok") {
-    if (active !== null && !browsing) {
-      // Pressing OK on the Active BUSY screen enters browse mode so you can inspect the queue.
-      const idx = issues.findIndex((x) => x.id === active.id);
-      selectedIndex = idx >= 0 ? idx : 0;
-      browsing = true;
-      void render();
-    } else if (focused.stateType === "started") {
-      // Already In Progress in Linear: just make it the visible active issue (no mutation).
-      void markInProgress(focused);
-    } else {
-      askConfirm("start", focused);
-    }
+    const target = active !== null && !browsing ? active : focused;
+    void openOnComputer(target);
   }
 }
 
@@ -804,6 +848,7 @@ function applyConfig(values: Awaited<ReturnType<typeof loadValues>>): void {
   failures = 0;
 
   if (config.apiKey === "") {
+    workspace = "";
     issues = [];
     activeId = null;
     loaded = false;
@@ -811,18 +856,20 @@ function applyConfig(values: Awaited<ReturnType<typeof loadValues>>): void {
   }
 
   if (config.demo) {
+    workspace = "demo";
     issues = demoIssues();
     const grabbed = pickActiveIssue(issues, null);
     activeId = grabbed ? grabbed.id : null;
     selectedIndex = 0;
     browsing = activeId === null;
     loaded = true;
-    stored = { keyHash: "demo", updated: Date.now(), activeId, issues, teamStates: {} };
+    stored = { keyHash: "demo", updated: Date.now(), workspace, activeId, issues, teamStates: {} };
     nextSyncAt = Date.now() + config.refreshMinutes * MIN;
     return;
   }
 
   stored = loadStore(config.apiKey);
+  workspace = stored.workspace;
   teamStates = { ...stored.teamStates };
   issues = sortByUrgency(stored.issues);
   const grabbed = pickActiveIssue(issues, stored.activeId);

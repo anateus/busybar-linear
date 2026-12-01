@@ -664,11 +664,10 @@ export function backFrame(s: AppScreenState): Element[] {
   elements.push(bText("b_meta", meta === "" ? " " : meta, 0, 53, "small", BACK_GREY, { width: BACK_W, ...SCROLL }));
 
   // Action hint so controls are always clear
-  const hint = activeView
-    ? "START Menu | WHEEL Browse"
-    : isCurrent
-      ? "START Menu | OK On It"
-      : "OK/START Start";
+  const hint =
+    activeView || isCurrent || issue.stateType === "started"
+      ? "OK Open | START Menu"
+      : "OK Open | START Start";
   elements.push(bText("b_hint", hint, 0, 68, "small", BACK_LIGHT));
 
   return elements;

@@ -61,6 +61,27 @@
           "default": true
         }
       }
+    },
+    "computer": {
+      "type": "group",
+      "label": "Open on Computer",
+      "fields": {
+        "opener_url": {
+          "type": "string",
+          "label": "Opener URL",
+          "description": "HTTP endpoint on your Mac (e.g. http://10.0.4.19:47821/open) to open linear:// links when clicking the wheel.",
+          "default": "",
+          "max_length": 255
+        },
+        "opener_token": {
+          "type": "string",
+          "label": "Opener token",
+          "description": "Shared secret printed by tools/install-opener.sh, sent in X-Opener-Token.",
+          "default": "",
+          "max_length": 255,
+          "sensitive": true
+        }
+      }
     }
   }
 }

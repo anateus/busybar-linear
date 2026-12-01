@@ -5,7 +5,7 @@
   "description": "Your Linear issues by urgency: scroll, mark In Progress as your BUSY status, and mark Done",
   "author": "mkatsevman",
   "type": "module",
-  "packageManager": "pnpm@12.23.0",
+  "packageManager": "pnpm@10.33.0",
   "scripts": {
     "typecheck": "tsc",
     "build": "busy-cli build",
@@ -17,6 +17,9 @@
     "usb:run": "bash tools/usb-deploy.sh run",
     "usb:stop": "bash tools/usb-deploy.sh stop",
     "usb:deploy": "pnpm run build && bash tools/usb-deploy.sh deploy",
+    "opener:install": "bash tools/install-opener.sh install",
+    "opener:status": "bash tools/install-opener.sh status",
+    "opener:uninstall": "bash tools/install-opener.sh uninstall",
     "test": "node --test test/*.test.ts"
   },
   "engines": {

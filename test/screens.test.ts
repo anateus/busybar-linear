@@ -61,7 +61,7 @@ test("frontFrame and backFrame render Active ON IT view with pill and acquired i
   assert.ok(bTexts.includes("ON IT"));
   assert.ok(bTexts.includes("ENG-412"));
   assert.ok(bTexts.includes("Urgent"));
-  assert.ok(bTexts.includes("START Menu | WHEEL Browse"));
+  assert.ok(bTexts.includes("OK Open | START Menu"));
 });
 
 test("frontFrame and backFrame render Browsing view with priority badge, position, and controls", () => {
@@ -79,7 +79,7 @@ test("frontFrame and backFrame render Browsing view with priority badge, positio
   const bTexts = texts(back);
   assert.ok(bTexts.includes("ISSUES 2/6+"));
   assert.ok(bTexts.includes("ON IT ENG-412"));
-  assert.ok(bTexts.includes("OK/START Start"));
+  assert.ok(bTexts.includes("OK Open | START Start"));
 
   // Browse frames across active/inactive and 1-line/2-line issues keep identical element IDs (zero DELETE calls while scrolling).
   const idsOf = (s: AppScreenState) =>

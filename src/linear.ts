@@ -45,6 +45,7 @@ export interface WorkflowStateNode {
 }
 
 export interface FetchIssuesResult {
+  workspace: string;
   issues: Issue[];
   buckets: BucketCursor[];
   teamStates: Record<string, WorkflowStateNode[]>;
@@ -68,6 +69,17 @@ export const PRIORITY_ORDER: readonly Priority[] = [1, 2, 3, 4, 0];
 export const INITIAL_BUCKET_LIMIT = 3;
 export const STARTED_LIMIT = 5;
 export const MORE_BUCKET_LIMIT = 4;
+
+const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const ISSUE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/** Builds a Linear desktop deep link (`linear://<workspace>/issue/<identifier>`). */
+export function issueDeepLink(workspace: string, identifier: string): string | null {
+  const ws = workspace.trim();
+  const id = identifier.trim();
+  if (!SLUG_RE.test(ws) || ws.indexOf("..") >= 0 || !ISSUE_ID_RE.test(id)) return null;
+  return `linear://${ws}/issue/${id}`;
+}
 
 /** Maps Linear priority (1=Urgent..4=Low, 0=None) to ascending urgency rank (0..4). */
 export function urgencyRank(priority: number): number {
@@ -359,6 +371,9 @@ export async function fetchInitialIssues(
 ): Promise<FetchIssuesResult> {
   const query = `
     query BusyBarInitial($startedN: Int!, $bucketN: Int!, $excluded: [String!]!) {
+      organization {
+        urlKey
+      }
       viewer {
         started: assignedIssues(
           first: $startedN
@@ -405,6 +420,9 @@ export async function fetchInitialIssues(
   }
 
   interface InitialData {
+    organization?: {
+      urlKey?: string;
+    };
     viewer?: {
       started?: RawConnection;
       p1?: RawConnection;
@@ -431,6 +449,7 @@ export async function fetchInitialIssues(
 
   if (res.error !== "" || res.data?.viewer === undefined) {
     return {
+      workspace: "",
       issues: [],
       buckets: [],
       teamStates: {},
@@ -439,6 +458,8 @@ export async function fetchInitialIssues(
     };
   }
 
+  const workspace =
+    typeof res.data.organization?.urlKey === "string" ? res.data.organization.urlKey.trim() : "";
   const viewer = res.data.viewer;
   const collected: Issue[] = [];
   const pushConn = (conn?: RawConnection) => {
@@ -492,6 +513,7 @@ export async function fetchInitialIssues(
   }
 
   return {
+    workspace,
     issues: mergeIssues([], collected),
     buckets,
     teamStates,

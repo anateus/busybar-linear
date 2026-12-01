@@ -11,6 +11,7 @@ const KEY = "linear.v1";
 export interface StoredState {
   keyHash: string;
   updated: number;
+  workspace: string;
   activeId: string | null;
   issues: Issue[];
   teamStates: Record<string, WorkflowStateNode[]>;
@@ -27,7 +28,14 @@ export function hashKey(input: string): string {
 
 export function loadStore(apiKey: string): StoredState {
   const keyHash = hashKey(apiKey);
-  const empty: StoredState = { keyHash, updated: 0, activeId: null, issues: [], teamStates: {} };
+  const empty: StoredState = {
+    keyHash,
+    updated: 0,
+    workspace: "",
+    activeId: null,
+    issues: [],
+    teamStates: {},
+  };
   if (typeof localStorage === "undefined") return empty;
   try {
     const raw = localStorage.getItem(KEY);
@@ -37,6 +45,7 @@ export function loadStore(apiKey: string): StoredState {
     return {
       keyHash,
       updated: typeof parsed.updated === "number" ? parsed.updated : 0,
+      workspace: typeof parsed.workspace === "string" ? parsed.workspace : "",
       activeId: typeof parsed.activeId === "string" ? parsed.activeId : null,
       issues: parsed.issues,
       teamStates:
@@ -56,6 +65,7 @@ export function saveStore(state: StoredState): void {
     const compact: StoredState = {
       keyHash: state.keyHash,
       updated: state.updated,
+      workspace: state.workspace,
       activeId: state.activeId,
       issues: state.issues.slice(0, 24),
       teamStates: state.teamStates,
