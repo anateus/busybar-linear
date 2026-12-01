@@ -19,6 +19,9 @@ export function demoIssues(): Issue[] {
       teamKey: "ENG",
       projectName: "Checkout",
       labelName: "Bug",
+      labelNames: ["Bug"],
+      cycleId: "demo-cyc-1",
+      cycleName: "Cycle 12",
       updatedAt: "2026-11-27T18:00:00.000Z",
     },
     {
@@ -33,6 +36,9 @@ export function demoIssues(): Issue[] {
       teamKey: "ENG",
       projectName: "API",
       labelName: "Security",
+      labelNames: ["Security"],
+      cycleId: "",
+      cycleName: "",
       updatedAt: "2026-11-27T17:30:00.000Z",
     },
     {
@@ -47,6 +53,9 @@ export function demoIssues(): Issue[] {
       teamKey: "ENG",
       projectName: "Core",
       labelName: "Perf",
+      labelNames: ["Perf"],
+      cycleId: "demo-cyc-1",
+      cycleName: "Cycle 12",
       updatedAt: "2026-11-26T15:10:00.000Z",
     },
     {
@@ -61,6 +70,9 @@ export function demoIssues(): Issue[] {
       teamKey: "OPS",
       projectName: "Infra",
       labelName: "Ops",
+      labelNames: ["Ops"],
+      cycleId: "",
+      cycleName: "",
       updatedAt: "2026-11-25T11:00:00.000Z",
     },
     {
@@ -75,6 +87,9 @@ export function demoIssues(): Issue[] {
       teamKey: "ENG",
       projectName: "DX",
       labelName: "Docs",
+      labelNames: ["Docs"],
+      cycleId: "",
+      cycleName: "",
       updatedAt: "2026-11-22T09:00:00.000Z",
     },
     {
@@ -89,6 +104,9 @@ export function demoIssues(): Issue[] {
       teamKey: "ENG",
       projectName: "",
       labelName: "Idea",
+      labelNames: ["Idea"],
+      cycleId: "",
+      cycleName: "",
       updatedAt: "2026-11-20T09:00:00.000Z",
     },
   ]);

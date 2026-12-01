@@ -3,7 +3,14 @@ import { test } from "node:test";
 
 import { demoIssues } from "../src/demo.ts";
 import { asciiText } from "../src/glyphs.ts";
-import { backFrame, frontFrame, wrapLines, type AppScreenState } from "../src/screens.ts";
+import {
+  backFrame,
+  CELEBRATION_FRAMES,
+  celebrationXpm,
+  frontFrame,
+  wrapLines,
+  type AppScreenState,
+} from "../src/screens.ts";
 
 const NOW = Date.UTC(2026, 10, 27, 19, 0);
 
@@ -134,4 +141,64 @@ test("frontFrame and backFrame handle unconfigured, auth error, done toast, conf
     confirm: { issue: baseState().issues[1], options: startOpts, selectedIndex: 0 },
   });
   assert.deepEqual(texts(frontFrame(confirmStart).elements), ["ENG-418", "1/2", "< START >"]);
+});
+
+test("Task Done celebration renders valid 72x16 XPM frames with stable element IDs and green LED on frame 0", () => {
+  const frameIds: string[][] = [];
+  let backSnapshot = "";
+  for (let f = 0; f < CELEBRATION_FRAMES; f += 1) {
+    const xpm = celebrationXpm(f);
+    const lines = xpm.split("\n");
+    assert.equal(lines[0], "! XPM2");
+    assert.ok(lines[1].startsWith("72 16 "));
+    const pixelRows = lines.slice(lines.length - 16);
+    assert.equal(pixelRows.length, 16);
+    for (const row of pixelRows) assert.equal(row.length, 72);
+
+    const state = baseState({
+      celebration: {
+        identifier: "ENG-412",
+        title: "Fix webhook retry storm",
+        extraCount: 0,
+        frame: f,
+      },
+    });
+    const front = frontFrame(state);
+    assert.equal(front.led, f === 0 ? "#3FC069FF" : null);
+    frameIds.push(front.elements.map((e) => e.id).sort());
+
+    const back = backFrame(state);
+    const backJson = JSON.stringify(back);
+    if (f === 0) {
+      backSnapshot = backJson;
+      assert.ok(texts(back).includes("TASK DONE"));
+      assert.ok(texts(back).includes("ENG-412"));
+    } else {
+      // Back OLED stays identical across all celebration frames so diff drawing skips redundant updates.
+      assert.equal(backJson, backSnapshot);
+    }
+  }
+
+  for (let f = 1; f < CELEBRATION_FRAMES; f += 1) {
+    assert.deepEqual(frameIds[f], frameIds[0]);
+  }
+  // Frame 0 pops with "DONE!", later frames display "Done ENG-412".
+  assert.ok(
+    texts(
+      frontFrame(
+        baseState({
+          celebration: { identifier: "ENG-412", title: "Fix storm", extraCount: 0, frame: 0 },
+        }),
+      ).elements,
+    ).includes("DONE!"),
+  );
+  assert.ok(
+    texts(
+      frontFrame(
+        baseState({
+          celebration: { identifier: "ENG-412", title: "Fix storm", extraCount: 2, frame: 3 },
+        }),
+      ).elements,
+    ).includes("3 Done!"),
+  );
 });

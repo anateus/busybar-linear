@@ -15,29 +15,38 @@ import { device, DeviceHttpError } from "@shared/device";
 import { loadValues } from "@shared/settings";
 
 import manifest from "./appmeta/manifest.json";
-import { configFrom, type Config } from "./config.ts";
+import { configFrom, pauseActionDetail, startActionDetail, type Config } from "./config.ts";
 import { demoIssues } from "./demo.ts";
 import { USB_ADDRESS, type WebAddress } from "./help.ts";
 import {
   bucketNeedingMore,
+  detectRemoteChanges,
   fetchInitialIssues,
   fetchMoreBucket,
   fetchTeamWorkflowStates,
+  findOrCreateIssueLabel,
+  hasIssueLabel,
   issueDeepLink,
   mergeIssues,
   pickActiveIssue,
   pickWorkflowState,
   sortByUrgency,
-  updateIssueState,
+  updateIssue,
+  type ActiveCycleInfo,
   type BucketCursor,
   type Issue,
+  type IssueLabelNode,
+  type IssueUpdatePatch,
+  type PickActiveOptions,
   type WorkflowStateNode,
 } from "./linear.ts";
 import { sendOpenUrl } from "./opener.ts";
 import {
   backFrame,
+  CELEBRATION_FRAMES,
   frontFrame,
   type ConfirmOption,
+  type DoneCelebration,
   type Element,
   type PendingConfirm,
   type ToastBanner,
@@ -62,6 +71,8 @@ const WHEEL_DEBOUNCE_MS = 55;
 const WHEEL_MAX_WAIT_MS = 140;
 /** Wait until the wheel settles before triggering lazy network pagination. */
 const LOAD_MORE_DELAY_MS = 300;
+const CELEBRATION_STEP_MS = 160;
+const CELEBRATION_HOLD_MS = 1800;
 const RETRY_MIN = [1, 3, 10];
 
 let config: Config = configFrom(null);
@@ -70,13 +81,22 @@ let stored: StoredState = {
   updated: 0,
   workspace: "",
   activeId: null,
+  pinnedActiveId: null,
+  dismissedIds: [],
   issues: [],
   teamStates: {},
+  teamCycles: {},
+  celebratedIds: [],
 };
 let workspace = "";
 let issues: Issue[] = [];
+let celebratedIds: string[] = [];
+let dismissedIds: string[] = [];
+let pinnedActiveId: string | null = null;
 let buckets: BucketCursor[] = [];
 let teamStates: Record<string, WorkflowStateNode[]> = {};
+let teamCycles: Record<string, ActiveCycleInfo | null> = {};
+let onItLabels: IssueLabelNode[] = [];
 let activeId: string | null = null;
 let selectedIndex = 0;
 let browsing = false;
@@ -95,6 +115,8 @@ let pendingConfirm: PendingConfirm | null = null;
 let confirmUntil = 0;
 let toast: ToastBanner | null = null;
 let toastUntil = 0;
+let celebration: DoneCelebration | null = null;
+let celebrationTimer: ReturnType<typeof setTimeout> | null = null;
 let addresses: WebAddress[] = [];
 let helpCheckedAt = 0;
 let helpChecking = false;
@@ -119,9 +141,44 @@ function isPriorityConflict(e: unknown): boolean {
 function activeIssue(): Issue | null {
   if (activeId === null) return null;
   for (let i = 0; i < issues.length; i += 1) {
-    if (issues[i].id === activeId && issues[i].stateType === "started") return issues[i];
+    if (issues[i].id === activeId) return issues[i];
   }
   return null;
+}
+
+function activePickOptions(): PickActiveOptions {
+  const autoGrabStarted =
+    config.startAction === "in_progress" || config.startAction === "in_progress_cycle";
+  return {
+    onItLabel: config.onItLabel,
+    pinnedId: pinnedActiveId,
+    dismissedIds,
+    autoGrabStarted,
+  };
+}
+
+function dismissIssue(id: string): void {
+  if (dismissedIds.indexOf(id) < 0) dismissedIds.push(id);
+  if (dismissedIds.length > 24) dismissedIds = dismissedIds.slice(-24);
+}
+
+function undismissIssue(id: string): void {
+  const idx = dismissedIds.indexOf(id);
+  if (idx >= 0) dismissedIds.splice(idx, 1);
+}
+
+function withLocalLabel(issue: Issue, addLabel: string, removeLabel: string): Issue {
+  const existing = issue.labelNames ? [...issue.labelNames] : issue.labelName ? [issue.labelName] : [];
+  const removeKey = removeLabel.trim().toLowerCase();
+  const next =
+    removeKey !== ""
+      ? existing.filter((l) => l.trim().toLowerCase() !== removeKey)
+      : existing;
+  const addTrim = addLabel.trim();
+  if (addTrim !== "" && !next.some((l) => l.trim().toLowerCase() === addTrim.toLowerCase())) {
+    next.push(addTrim);
+  }
+  return { ...issue, labelNames: next, labelName: next[0] ?? "" };
 }
 
 function hasMoreIssues(): boolean {
@@ -141,6 +198,61 @@ function clampSelection(): void {
   }
 }
 
+function rememberCelebrated(ids: readonly string[]): void {
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    if (celebratedIds.indexOf(id) < 0) celebratedIds.push(id);
+  }
+  if (celebratedIds.length > 24) {
+    celebratedIds = celebratedIds.slice(-24);
+  }
+}
+
+function stopCelebration(): void {
+  if (celebrationTimer !== null) {
+    clearTimeout(celebrationTimer);
+    celebrationTimer = null;
+  }
+  celebration = null;
+}
+
+function playDoneSound(): void {
+  if (!config.sound) return;
+  device
+    .PlayAudio({ application_name: APP, stock_path: "shared/sounds/calendar_event_starts.snd" })
+    .catch(() => {
+      // Ignore if sound asset is unavailable on a firmware build.
+    });
+}
+
+function advanceCelebration(): void {
+  celebrationTimer = null;
+  if (stopped || celebration === null) return;
+  const nextFrame = celebration.frame + 1;
+  if (nextFrame >= CELEBRATION_FRAMES) {
+    celebration = null;
+    void render();
+    return;
+  }
+  celebration = { ...celebration, frame: nextFrame };
+  const waitMs = nextFrame === CELEBRATION_FRAMES - 1 ? CELEBRATION_HOLD_MS : CELEBRATION_STEP_MS;
+  void render().then(() => {
+    if (stopped || celebration === null || celebration.frame !== nextFrame) return;
+    celebrationTimer = setTimeout(advanceCelebration, waitMs);
+  });
+}
+
+function startCelebration(identifier: string, title: string, extraCount = 0): void {
+  stopCelebration();
+  toast = null;
+  playDoneSound();
+  celebration = { identifier, title, extraCount, frame: 0 };
+  void render().then(() => {
+    if (stopped || celebration === null || celebration.frame !== 0) return;
+    celebrationTimer = setTimeout(advanceCelebration, CELEBRATION_STEP_MS);
+  });
+}
+
 function showToast(banner: ToastBanner, ms = 2200): void {
   toast = banner;
   toastUntil = Date.now() + ms;
@@ -148,13 +260,18 @@ function showToast(banner: ToastBanner, ms = 2200): void {
 }
 
 function persist(updated: number): void {
+  if (config.demo) return;
   stored = {
     keyHash: stored.keyHash,
     updated,
     workspace,
     activeId,
+    pinnedActiveId,
+    dismissedIds,
     issues,
     teamStates,
+    teamCycles,
+    celebratedIds,
   };
   saveStore(stored);
 }
@@ -211,7 +328,7 @@ async function forgetScreens(): Promise<void> {
  * has evicted our canvas, without disturbing scrolling text animations.
  */
 async function checkDisplayOwnership(): Promise<void> {
-  if (drawing || stopped || wheelTimer !== null) return;
+  if (drawing || stopped || wheelTimer !== null || celebration !== null) return;
   if (preempted) {
     void render();
     return;
@@ -300,6 +417,7 @@ async function render(ledOverride: string | null = null): Promise<void> {
         hasMore: hasMoreIssues(),
         confirm: pendingConfirm,
         toast,
+        celebration,
         addresses,
       };
       const front = frontFrame(state);
@@ -358,22 +476,73 @@ async function syncIssues(force = false): Promise<void> {
   }
 
   syncing = true;
+  let celebratedRemote = false;
   try {
-    const res = await fetchInitialIssues(config.apiKey, config.includeBacklog);
+    const prevIssues = issues;
+    const prevUpdated = stored.updated;
+    const hadBaseline = loaded && (prevIssues.length > 0 || prevUpdated > 0);
+    const res = await fetchInitialIssues(config.apiKey, config.includeBacklog, fetch, config.onItLabel);
     if (res.error === "") {
       const prevFocusedId = issues[selectedIndex]?.id ?? null;
       if (res.workspace !== "") workspace = res.workspace;
+      const changes = hadBaseline
+        ? detectRemoteChanges(
+            prevIssues,
+            res.issues,
+            res.recentlyCompleted,
+            celebratedIds,
+            prevUpdated,
+            config.onItLabel,
+          )
+        : null;
+      if (!hadBaseline) {
+        rememberCelebrated(res.recentlyCompleted.map((x) => x.id));
+      }
+
       issues = res.issues;
       buckets = res.buckets;
       for (const tid in res.teamStates) {
         teamStates[tid] = res.teamStates[tid];
       }
+      for (const tid in res.teamCycles) {
+        teamCycles[tid] = res.teamCycles[tid];
+      }
+      if (config.onItLabel !== "") {
+        onItLabels = res.onItLabels;
+      }
       authError = false;
       lastError = "";
       loaded = true;
       failures = 0;
-      const grabbed = pickActiveIssue(issues, activeId);
+
+      if (changes !== null) {
+        for (let i = 0; i < changes.started.length; i += 1) {
+          undismissIssue(changes.started[i].id);
+        }
+        for (let i = 0; i < changes.paused.length; i += 1) {
+          if (changes.paused[i].stateType === "started") {
+            dismissIssue(changes.paused[i].id);
+          } else {
+            undismissIssue(changes.paused[i].id);
+          }
+        }
+        if (pinnedActiveId !== null && changes.paused.some((x) => x.id === pinnedActiveId)) {
+          pinnedActiveId = null;
+        }
+      }
+      if (pinnedActiveId !== null && !issues.some((x) => x.id === pinnedActiveId)) {
+        pinnedActiveId = null;
+      }
+
+      const preferredActive =
+        changes !== null && changes.started.length > 0 ? changes.started[0].id : activeId;
+      const grabbed = pickActiveIssue(issues, preferredActive, activePickOptions());
       activeId = grabbed ? grabbed.id : null;
+      if (activeId === null) {
+        browsing = true;
+      } else if (changes !== null && changes.started.length > 0 && activeId === changes.started[0].id) {
+        browsing = false;
+      }
       if (prevFocusedId !== null) {
         const nextIdx = issues.findIndex((x) => x.id === prevFocusedId);
         if (nextIdx >= 0) selectedIndex = nextIdx;
@@ -382,8 +551,35 @@ async function syncIssues(force = false): Promise<void> {
         if (activeIdx >= 0) selectedIndex = activeIdx;
       }
       clampSelection();
-      persist(Date.now());
-      nextSyncAt = Date.now() + config.refreshMinutes * MIN;
+
+      if (changes !== null && changes.completed.length > 0) {
+        rememberCelebrated(changes.completed.map((x) => x.id));
+        persist(Date.now());
+        nextSyncAt = Date.now() + config.refreshMinutes * MIN;
+        if (pendingConfirm === null) {
+          const latest = changes.completed[0];
+          celebratedRemote = true;
+          startCelebration(latest.identifier, latest.title, changes.completed.length - 1);
+        }
+      } else {
+        persist(Date.now());
+        nextSyncAt = Date.now() + config.refreshMinutes * MIN;
+        if (changes !== null && pendingConfirm === null && celebration === null) {
+          if (changes.started.length > 0) {
+            const s = changes.started[0];
+            showToast({ kind: "info", title: `Started ${s.identifier}`, subtitle: s.title }, 2400);
+          } else if (changes.paused.length > 0) {
+            const p = changes.paused[0];
+            showToast(
+              { kind: "info", title: `Paused ${p.identifier}`, subtitle: p.stateName || "Todo" },
+              2200,
+            );
+          } else if (changes.added.length > 0) {
+            const a = changes.added[0];
+            showToast({ kind: "info", title: `New ${a.identifier}`, subtitle: a.title }, 2400);
+          }
+        }
+      }
       console.log(
         `${APP}: synced ${issues.length} issues${activeId ? `, active=${activeIssue()?.identifier}` : ""}`,
       );
@@ -405,7 +601,7 @@ async function syncIssues(force = false): Promise<void> {
   } finally {
     syncing = false;
   }
-  void render();
+  if (!celebratedRemote) void render();
 }
 
 async function maybeLoadMore(): Promise<void> {
@@ -439,31 +635,82 @@ async function maybeLoadMore(): Promise<void> {
   void render();
 }
 
+async function ensureTeamMeta(teamId: string): Promise<{ error: string }> {
+  const hasStates = teamStates[teamId] !== undefined;
+  const hasCycle = Object.prototype.hasOwnProperty.call(teamCycles, teamId);
+  if (hasStates && hasCycle) return { error: "" };
+  const res = await fetchTeamWorkflowStates(config.apiKey, teamId);
+  if (res.error !== "") return { error: res.error };
+  if (res.states.length > 0) teamStates[teamId] = res.states;
+  teamCycles[teamId] = res.activeCycle;
+  persist(stored.updated);
+  return { error: "" };
+}
+
 async function resolveTargetStateId(
   teamId: string,
   targetType: "unstarted" | "started" | "completed",
 ): Promise<{ state: WorkflowStateNode | null; error: string }> {
-  let states = teamStates[teamId];
-  if (states === undefined) {
-    const res = await fetchTeamWorkflowStates(config.apiKey, teamId);
-    if (res.error !== "") return { state: null, error: res.error };
-    if (res.states.length === 0) return { state: null, error: "" };
-    states = res.states;
-    teamStates[teamId] = states;
-    persist(stored.updated);
+  if (teamStates[teamId] === undefined) {
+    const meta = await ensureTeamMeta(teamId);
+    if (meta.error !== "") return { state: null, error: meta.error };
   }
+  const states = teamStates[teamId];
+  if (states === undefined || states.length === 0) return { state: null, error: "" };
   return { state: pickWorkflowState(states, targetType), error: "" };
 }
 
-async function markInProgress(issue: Issue): Promise<void> {
-  if (mutating) return;
-  if (issue.stateType === "started") {
-    activeId = issue.id;
-    browsing = false;
-    persist(stored.updated);
-    void render("#F2453DFF");
-    return;
+async function resolveActiveCycle(
+  teamId: string,
+): Promise<{ cycle: ActiveCycleInfo | null; error: string }> {
+  if (!Object.prototype.hasOwnProperty.call(teamCycles, teamId)) {
+    const meta = await ensureTeamMeta(teamId);
+    if (meta.error !== "") return { cycle: null, error: meta.error };
   }
+  return { cycle: teamCycles[teamId] ?? null, error: "" };
+}
+
+async function resolveOnItLabel(
+  teamId: string,
+  createIfMissing: boolean,
+): Promise<{ label: IssueLabelNode | null; error: string }> {
+  if (config.onItLabel === "") return { label: null, error: "" };
+  const res = await findOrCreateIssueLabel(
+    config.apiKey,
+    config.onItLabel,
+    teamId,
+    onItLabels,
+    createIfMissing,
+  );
+  if (res.labels.length > 0) onItLabels = res.labels;
+  return { label: res.label, error: res.error };
+}
+
+async function clearOnItLabelFromOthers(keepIssueId: string): Promise<void> {
+  if (config.onItLabel === "") return;
+  for (let i = 0; i < issues.length; i += 1) {
+    const other = issues[i];
+    if (other.id === keepIssueId || !hasIssueLabel(other, config.onItLabel)) continue;
+    const resolved = await resolveOnItLabel(other.teamId, false);
+    if (resolved.label === null) continue;
+    const res = await updateIssue(config.apiKey, other.id, {
+      removedLabelIds: [resolved.label.id],
+    });
+    if (res.error === "") {
+      const cleaned = res.issue ?? withLocalLabel(other, "", config.onItLabel);
+      issues = sortByUrgency(issues.map((x) => (x.id === other.id ? cleaned : x)));
+    }
+  }
+}
+
+async function startIssue(issue: Issue): Promise<void> {
+  if (mutating) return;
+
+  const wantInProgress =
+    config.startAction === "in_progress" || config.startAction === "in_progress_cycle";
+  const wantCycle =
+    config.startAction === "in_progress_cycle" || config.startAction === "cycle_only";
+  const wantLabel = config.onItLabel !== "";
 
   mutating = true;
   busyAction = `Start ${issue.identifier}`;
@@ -471,15 +718,36 @@ async function markInProgress(issue: Issue): Promise<void> {
 
   try {
     if (config.demo) {
-      const updated: Issue = {
-        ...issue,
-        stateId: "st-started",
-        stateName: "In Progress",
-        stateType: "started",
-        updatedAt: new Date().toISOString(),
-      };
-      issues = sortByUrgency(issues.map((x) => (x.id === issue.id ? updated : x)));
+      let updated: Issue = { ...issue, updatedAt: new Date().toISOString() };
+      if (wantInProgress) {
+        updated = {
+          ...updated,
+          stateId: "st-started",
+          stateName: "In Progress",
+          stateType: "started",
+        };
+      }
+      if (wantCycle) {
+        updated = {
+          ...updated,
+          cycleId: "demo-cyc-1",
+          cycleName: "Cycle 12",
+        };
+      }
+      if (wantLabel) {
+        updated = withLocalLabel(updated, config.onItLabel, "");
+      }
+      issues = sortByUrgency(
+        issues.map((x) => {
+          if (x.id === issue.id) return updated;
+          return wantLabel && hasIssueLabel(x, config.onItLabel)
+            ? withLocalLabel(x, "", config.onItLabel)
+            : x;
+        }),
+      );
       activeId = updated.id;
+      pinnedActiveId = updated.id;
+      undismissIssue(updated.id);
       const idx = issues.findIndex((x) => x.id === updated.id);
       if (idx >= 0) selectedIndex = idx;
       browsing = false;
@@ -488,38 +756,113 @@ async function markInProgress(issue: Issue): Promise<void> {
       return;
     }
 
-    const resolved = await resolveTargetStateId(issue.teamId, "started");
-    if (resolved.state === null) {
-      busyAction = "";
-      showToast({
-        kind: "error",
-        title: resolved.error !== "" ? "Start failed" : "No In Progress",
-        subtitle: resolved.error !== "" ? resolved.error : `Team ${issue.teamKey}`,
-      });
-      return;
-    }
-    const state = resolved.state;
+    const patch: IssueUpdatePatch = {};
+    let targetState: WorkflowStateNode | null = null;
+    let targetCycle: ActiveCycleInfo | null = null;
+    let noCycleNote = false;
 
-    const res = await updateIssueState(config.apiKey, issue.id, state.id);
-    busyAction = "";
-    if (res.error !== "") {
-      showToast({ kind: "error", title: "Start failed", subtitle: res.error });
-      return;
+    if (wantInProgress && issue.stateType !== "started") {
+      const resolved = await resolveTargetStateId(issue.teamId, "started");
+      if (resolved.state === null) {
+        busyAction = "";
+        showToast({
+          kind: "error",
+          title: resolved.error !== "" ? "Start failed" : "No In Progress",
+          subtitle: resolved.error !== "" ? resolved.error : `Team ${issue.teamKey}`,
+        });
+        return;
+      }
+      targetState = resolved.state;
+      patch.stateId = targetState.id;
     }
-    const updated: Issue = res.issue ?? {
-      ...issue,
-      stateId: state.id,
-      stateName: state.name,
-      stateType: "started",
-      updatedAt: new Date().toISOString(),
-    };
+
+    if (wantCycle) {
+      const cyc = await resolveActiveCycle(issue.teamId);
+      if (cyc.error !== "") {
+        busyAction = "";
+        showToast({ kind: "error", title: "Cycle lookup", subtitle: cyc.error });
+        return;
+      }
+      if (cyc.cycle === null) {
+        if (config.startAction === "cycle_only") {
+          busyAction = "";
+          showToast({
+            kind: "error",
+            title: "No active cycle",
+            subtitle: `Team ${issue.teamKey}`,
+          });
+          return;
+        }
+        noCycleNote = true;
+      } else {
+        targetCycle = cyc.cycle;
+        if ((issue.cycleId ?? "") !== targetCycle.id) {
+          patch.cycleId = targetCycle.id;
+        }
+      }
+    }
+
+    if (wantLabel && !hasIssueLabel(issue, config.onItLabel)) {
+      const lbl = await resolveOnItLabel(issue.teamId, true);
+      if (lbl.error !== "" || lbl.label === null) {
+        busyAction = "";
+        showToast({
+          kind: "error",
+          title: "Label failed",
+          subtitle: lbl.error !== "" ? lbl.error : config.onItLabel,
+        });
+        return;
+      }
+      patch.addedLabelIds = [lbl.label.id];
+    }
+
+    const hasPatch =
+      patch.stateId !== undefined ||
+      patch.cycleId !== undefined ||
+      patch.addedLabelIds !== undefined;
+
+    let updated: Issue = issue;
+    if (hasPatch) {
+      const res = await updateIssue(config.apiKey, issue.id, patch);
+      if (res.error !== "") {
+        busyAction = "";
+        showToast({ kind: "error", title: "Start failed", subtitle: res.error });
+        return;
+      }
+      updated = res.issue ?? {
+        ...issue,
+        ...(targetState
+          ? { stateId: targetState.id, stateName: targetState.name, stateType: "started" as const }
+          : {}),
+        ...(targetCycle ? { cycleId: targetCycle.id, cycleName: targetCycle.name } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      if (res.issue === null && wantLabel) {
+        updated = withLocalLabel(updated, config.onItLabel, "");
+      }
+    }
+
+    if (wantLabel) {
+      await clearOnItLabelFromOthers(updated.id);
+    }
+
+    busyAction = "";
     issues = sortByUrgency(issues.map((x) => (x.id === issue.id ? updated : x)));
     activeId = updated.id;
+    pinnedActiveId = updated.id;
+    undismissIssue(updated.id);
     const idx = issues.findIndex((x) => x.id === updated.id);
     if (idx >= 0) selectedIndex = idx;
     browsing = false;
     persist(Date.now());
-    void render("#F2453DFF");
+    if (noCycleNote) {
+      showToast(
+        { kind: "info", title: `Started ${updated.identifier}`, subtitle: "No active cycle" },
+        2200,
+      );
+    } else {
+      void render("#F2453DFF");
+    }
   } catch (e) {
     report(e);
     busyAction = "";
@@ -547,7 +890,12 @@ async function markDone(issue: Issue): Promise<void> {
         });
         return;
       }
-      const res = await updateIssueState(config.apiKey, issue.id, resolved.state.id);
+      const patch: IssueUpdatePatch = { stateId: resolved.state.id };
+      if (config.onItLabel !== "" && hasIssueLabel(issue, config.onItLabel)) {
+        const lbl = await resolveOnItLabel(issue.teamId, false);
+        if (lbl.label !== null) patch.removedLabelIds = [lbl.label.id];
+      }
+      const res = await updateIssue(config.apiKey, issue.id, patch);
       if (res.error !== "") {
         busyAction = "";
         showToast({ kind: "error", title: "Complete failed", subtitle: res.error });
@@ -557,7 +905,9 @@ async function markDone(issue: Issue): Promise<void> {
 
     busyAction = "";
     issues = issues.filter((x) => x.id !== issue.id);
-    const nextActive = pickActiveIssue(issues, null);
+    if (pinnedActiveId === issue.id) pinnedActiveId = null;
+    undismissIssue(issue.id);
+    const nextActive = pickActiveIssue(issues, null, activePickOptions());
     activeId = nextActive ? nextActive.id : null;
     if (activeId !== null) {
       const idx = issues.findIndex((x) => x.id === activeId);
@@ -567,16 +917,9 @@ async function markDone(issue: Issue): Promise<void> {
       clampSelection();
       browsing = true;
     }
+    rememberCelebrated([issue.id]);
     persist(Date.now());
-
-    if (config.sound) {
-      device
-        .PlayAudio({ application_name: APP, stock_path: "shared/sounds/calendar_event_starts.snd" })
-        .catch(() => {
-          // Ignore if sound asset is unavailable on a firmware build.
-        });
-    }
-    showToast({ kind: "done", title: `Done ${issue.identifier}`, subtitle: issue.title }, 2400);
+    startCelebration(issue.identifier, issue.title);
     void maybeLoadMore();
   } catch (e) {
     report(e);
@@ -589,49 +932,115 @@ async function markDone(issue: Issue): Promise<void> {
 
 async function pauseIssue(issue: Issue): Promise<void> {
   if (mutating) return;
+  const wantTodo =
+    config.pauseAction === "to_todo" || config.pauseAction === "to_todo_leave_cycle";
+  const wantLeaveCycle =
+    config.pauseAction === "to_todo_leave_cycle" || config.pauseAction === "leave_cycle_only";
+  const wantRemoveLabel = config.onItLabel !== "" && hasIssueLabel(issue, config.onItLabel);
+  const wasInCycle = (issue.cycleId ?? "") !== "";
+
   mutating = true;
   busyAction = `Pause ${issue.identifier}`;
   void render();
 
   try {
-    let updated: Issue;
+    let updated: Issue = issue;
     if (config.demo) {
-      updated = {
-        ...issue,
-        stateId: "st-todo",
-        stateName: "Todo",
-        stateType: "unstarted",
-        updatedAt: new Date().toISOString(),
-      };
+      updated = { ...issue, updatedAt: new Date().toISOString() };
+      if (wantTodo && issue.stateType === "started") {
+        updated = {
+          ...updated,
+          stateId: "st-todo",
+          stateName: "Todo",
+          stateType: "unstarted",
+        };
+      }
+      if (wantLeaveCycle) {
+        updated = { ...updated, cycleId: "", cycleName: "" };
+      }
+      if (wantRemoveLabel) {
+        updated = withLocalLabel(updated, "", config.onItLabel);
+      }
     } else {
-      const resolved = await resolveTargetStateId(issue.teamId, "unstarted");
-      if (resolved.state === null) {
-        busyAction = "";
-        showToast({
-          kind: "error",
-          title: resolved.error !== "" ? "Pause failed" : "No Todo state",
-          subtitle: resolved.error !== "" ? resolved.error : `Team ${issue.teamKey}`,
-        });
-        return;
+      const patch: IssueUpdatePatch = {};
+      let targetState: WorkflowStateNode | null = null;
+
+      if (wantTodo && issue.stateType === "started") {
+        const resolved = await resolveTargetStateId(issue.teamId, "unstarted");
+        if (resolved.state === null) {
+          busyAction = "";
+          showToast({
+            kind: "error",
+            title: resolved.error !== "" ? "Pause failed" : "No Todo state",
+            subtitle: resolved.error !== "" ? resolved.error : `Team ${issue.teamKey}`,
+          });
+          return;
+        }
+        targetState = resolved.state;
+        patch.stateId = targetState.id;
       }
-      const res = await updateIssueState(config.apiKey, issue.id, resolved.state.id);
-      if (res.error !== "") {
-        busyAction = "";
-        showToast({ kind: "error", title: "Pause failed", subtitle: res.error });
-        return;
+
+      if (wantLeaveCycle && wasInCycle) {
+        patch.cycleId = null;
       }
-      updated = res.issue ?? {
-        ...issue,
-        stateId: resolved.state.id,
-        stateName: resolved.state.name,
-        stateType: "unstarted",
-        updatedAt: new Date().toISOString(),
-      };
+
+      if (wantRemoveLabel) {
+        const lbl = await resolveOnItLabel(issue.teamId, false);
+        if (lbl.error !== "") {
+          busyAction = "";
+          showToast({ kind: "error", title: "Label failed", subtitle: lbl.error });
+          return;
+        }
+        if (lbl.label !== null) {
+          patch.removedLabelIds = [lbl.label.id];
+        }
+      }
+
+      const hasPatch =
+        patch.stateId !== undefined ||
+        patch.cycleId !== undefined ||
+        patch.removedLabelIds !== undefined;
+
+      if (hasPatch) {
+        const res = await updateIssue(config.apiKey, issue.id, patch);
+        if (res.error !== "") {
+          busyAction = "";
+          showToast({ kind: "error", title: "Pause failed", subtitle: res.error });
+          return;
+        }
+        updated = res.issue ?? {
+          ...issue,
+          ...(targetState
+            ? {
+                stateId: targetState.id,
+                stateName: targetState.name,
+                stateType: "unstarted" as const,
+              }
+            : {}),
+          ...(patch.cycleId === null ? { cycleId: "", cycleName: "" } : {}),
+          updatedAt: new Date().toISOString(),
+        };
+        if (res.issue === null && wantRemoveLabel) {
+          updated = withLocalLabel(updated, "", config.onItLabel);
+        }
+      }
     }
 
     busyAction = "";
+    if (pinnedActiveId === issue.id) pinnedActiveId = null;
+    if (updated.stateType === "started") {
+      // Status stayed In Progress; keep this issue dismissed so sync does not re-grab it.
+      dismissIssue(updated.id);
+    } else {
+      undismissIssue(updated.id);
+    }
+
     issues = sortByUrgency(issues.map((x) => (x.id === issue.id ? updated : x)));
-    const nextActive = pickActiveIssue(issues, activeId === issue.id ? null : activeId);
+    const nextActive = pickActiveIssue(
+      issues,
+      activeId === issue.id ? null : activeId,
+      activePickOptions(),
+    );
     activeId = nextActive ? nextActive.id : null;
     const pausedIdx = issues.findIndex((x) => x.id === updated.id);
     if (activeId !== null) {
@@ -644,10 +1053,23 @@ async function pauseIssue(issue: Issue): Promise<void> {
       browsing = true;
     }
     persist(Date.now());
-    showToast(
-      { kind: "info", title: `Paused ${updated.identifier}`, subtitle: updated.stateName || "Todo" },
-      2000,
-    );
+
+    const subtitle =
+      config.pauseAction === "to_todo_leave_cycle"
+        ? wasInCycle
+          ? `${updated.stateName || "Todo"}, left cycle`
+          : updated.stateName || "Todo"
+        : config.pauseAction === "leave_cycle_only"
+          ? wasInCycle
+            ? "Left cycle"
+            : "Cleared ON IT"
+          : config.pauseAction === "clear_on_it"
+            ? config.onItLabel !== ""
+              ? `Removed ${config.onItLabel}`
+              : "Cleared ON IT"
+            : updated.stateName || "Todo";
+
+    showToast({ kind: "info", title: `Paused ${updated.identifier}`, subtitle }, 2000);
   } catch (e) {
     report(e);
     busyAction = "";
@@ -694,21 +1116,33 @@ async function openOnComputer(issue: Issue): Promise<void> {
 // ---------------------------------------------------------------------------
 // Input handling
 
-const ACTIVE_MENU_OPTIONS: readonly ConfirmOption[] = [
-  { action: "done", label: "DONE", detail: "Mark Done" },
-  { action: "pause", label: "PAUSE", detail: "Back to Todo" },
-  { action: "cancel", label: "BACK", detail: "Cancel" },
-];
+function menuOptions(menu: "active" | "started" | "start"): ConfirmOption[] {
+  if (menu === "active") {
+    return [
+      { action: "done", label: "DONE", detail: "Mark Done" },
+      { action: "pause", label: "PAUSE", detail: pauseActionDetail(config.pauseAction) },
+      { action: "cancel", label: "BACK", detail: "Cancel" },
+    ];
+  }
+  if (menu === "started") {
+    const startDetail =
+      config.startAction === "in_progress" ? "Set ON IT" : startActionDetail(config.startAction);
+    return [
+      { action: "start", label: "START", detail: startDetail },
+      { action: "done", label: "DONE", detail: "Mark Done" },
+      { action: "cancel", label: "BACK", detail: "Cancel" },
+    ];
+  }
+  return [
+    { action: "start", label: "START", detail: startActionDetail(config.startAction) },
+    { action: "cancel", label: "BACK", detail: "Cancel" },
+  ];
+}
 
-const START_MENU_OPTIONS: readonly ConfirmOption[] = [
-  { action: "start", label: "START", detail: "In Progress" },
-  { action: "cancel", label: "BACK", detail: "Cancel" },
-];
-
-function askConfirm(menu: "active" | "start", issue: Issue): void {
+function askConfirm(menu: "active" | "started" | "start", issue: Issue): void {
   pendingConfirm = {
     issue,
-    options: menu === "active" ? ACTIVE_MENU_OPTIONS : START_MENU_OPTIONS,
+    options: menuOptions(menu),
     selectedIndex: 0,
   };
   confirmUntil = Date.now() + CONFIRM_TIMEOUT;
@@ -721,6 +1155,15 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
   lastInput = now;
 
   if (mutating) return;
+
+  // Any button/wheel input dismisses an active Task Done celebration cleanly.
+  if (celebration !== null) {
+    if (event.key === "encoder" || event.action === "short" || event.action === "long") {
+      stopCelebration();
+      void render();
+    }
+    return;
+  }
 
   // Confirmation menu: wheel cycles options, OK/Start confirms selected option, Back cancels.
   if (pendingConfirm !== null) {
@@ -746,7 +1189,7 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
       pendingConfirm = null;
       if (chosen.action === "done") void markDone(confirmed.issue);
       else if (chosen.action === "pause") void pauseIssue(confirmed.issue);
-      else if (chosen.action === "start") void markInProgress(confirmed.issue);
+      else if (chosen.action === "start") void startIssue(confirmed.issue);
       else void render();
     }
     return;
@@ -775,7 +1218,18 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
     void loadValues().then((values) => {
       if (values !== null) {
         const fresh = configFrom(values);
-        config = { ...config, openerUrl: fresh.openerUrl, openerToken: fresh.openerToken };
+        if (fresh.onItLabel !== config.onItLabel) onItLabels = [];
+        config = {
+          ...config,
+          includeBacklog: fresh.includeBacklog,
+          startAction: fresh.startAction,
+          pauseAction: fresh.pauseAction,
+          onItLabel: fresh.onItLabel,
+          refreshMinutes: fresh.refreshMinutes,
+          sound: fresh.sound,
+          openerUrl: fresh.openerUrl,
+          openerToken: fresh.openerToken,
+        };
       }
       void syncIssues(true);
     });
@@ -808,7 +1262,7 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
     if (active !== null && (!browsing || focused.id === active.id)) {
       askConfirm("active", active);
     } else if (focused.stateType === "started") {
-      askConfirm("active", focused);
+      askConfirm("started", focused);
     } else {
       askConfirm("start", focused);
     }
@@ -842,6 +1296,8 @@ async function webAddresses(): Promise<WebAddress[]> {
 function applyConfig(values: Awaited<ReturnType<typeof loadValues>>): void {
   config = configFrom(values);
   teamStates = {};
+  teamCycles = {};
+  onItLabels = [];
   buckets = [];
   authError = false;
   lastError = "";
@@ -850,6 +1306,9 @@ function applyConfig(values: Awaited<ReturnType<typeof loadValues>>): void {
   if (config.apiKey === "") {
     workspace = "";
     issues = [];
+    celebratedIds = [];
+    dismissedIds = [];
+    pinnedActiveId = null;
     activeId = null;
     loaded = false;
     return;
@@ -858,21 +1317,39 @@ function applyConfig(values: Awaited<ReturnType<typeof loadValues>>): void {
   if (config.demo) {
     workspace = "demo";
     issues = demoIssues();
-    const grabbed = pickActiveIssue(issues, null);
+    celebratedIds = [];
+    dismissedIds = [];
+    pinnedActiveId = null;
+    const grabbed = pickActiveIssue(issues, null, activePickOptions());
     activeId = grabbed ? grabbed.id : null;
     selectedIndex = 0;
     browsing = activeId === null;
     loaded = true;
-    stored = { keyHash: "demo", updated: Date.now(), workspace, activeId, issues, teamStates: {} };
+    stored = {
+      keyHash: "demo",
+      updated: Date.now(),
+      workspace,
+      activeId,
+      pinnedActiveId: null,
+      dismissedIds: [],
+      issues,
+      teamStates: {},
+      teamCycles: {},
+      celebratedIds: [],
+    };
     nextSyncAt = Date.now() + config.refreshMinutes * MIN;
     return;
   }
 
   stored = loadStore(config.apiKey);
   workspace = stored.workspace;
+  celebratedIds = [...stored.celebratedIds];
+  dismissedIds = [...stored.dismissedIds];
+  pinnedActiveId = stored.pinnedActiveId;
   teamStates = { ...stored.teamStates };
+  teamCycles = { ...stored.teamCycles };
   issues = sortByUrgency(stored.issues);
-  const grabbed = pickActiveIssue(issues, stored.activeId);
+  const grabbed = pickActiveIssue(issues, stored.activeId, activePickOptions());
   activeId = grabbed ? grabbed.id : null;
   if (activeId !== null) {
     const idx = issues.findIndex((x) => x.id === activeId);
@@ -951,6 +1428,7 @@ async function main(): Promise<void> {
       stopped = true;
       clearInterval(timer);
       clearWheelTimers();
+      stopCelebration();
       if (loadMoreTimer !== null) {
         clearTimeout(loadMoreTimer);
         loadMoreTimer = null;

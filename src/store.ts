@@ -4,7 +4,7 @@
  * key starts with a fresh cache.
  */
 
-import type { Issue, WorkflowStateNode } from "./linear.ts";
+import type { ActiveCycleInfo, Issue, WorkflowStateNode } from "./linear.ts";
 
 const KEY = "linear.v1";
 
@@ -13,8 +13,12 @@ export interface StoredState {
   updated: number;
   workspace: string;
   activeId: string | null;
+  pinnedActiveId: string | null;
+  dismissedIds: string[];
   issues: Issue[];
   teamStates: Record<string, WorkflowStateNode[]>;
+  teamCycles: Record<string, ActiveCycleInfo | null>;
+  celebratedIds: string[];
 }
 
 export function hashKey(input: string): string {
@@ -33,8 +37,12 @@ export function loadStore(apiKey: string): StoredState {
     updated: 0,
     workspace: "",
     activeId: null,
+    pinnedActiveId: null,
+    dismissedIds: [],
     issues: [],
     teamStates: {},
+    teamCycles: {},
+    celebratedIds: [],
   };
   if (typeof localStorage === "undefined") return empty;
   try {
@@ -42,16 +50,29 @@ export function loadStore(apiKey: string): StoredState {
     if (raw === null) return empty;
     const parsed = JSON.parse(raw) as Partial<StoredState>;
     if (parsed.keyHash !== keyHash || !Array.isArray(parsed.issues)) return empty;
+    const celebratedIds = Array.isArray(parsed.celebratedIds)
+      ? parsed.celebratedIds.filter((x): x is string => typeof x === "string").slice(-24)
+      : [];
+    const dismissedIds = Array.isArray(parsed.dismissedIds)
+      ? parsed.dismissedIds.filter((x): x is string => typeof x === "string").slice(-24)
+      : [];
     return {
       keyHash,
       updated: typeof parsed.updated === "number" ? parsed.updated : 0,
       workspace: typeof parsed.workspace === "string" ? parsed.workspace : "",
       activeId: typeof parsed.activeId === "string" ? parsed.activeId : null,
+      pinnedActiveId: typeof parsed.pinnedActiveId === "string" ? parsed.pinnedActiveId : null,
+      dismissedIds,
       issues: parsed.issues,
       teamStates:
         parsed.teamStates !== null && typeof parsed.teamStates === "object"
           ? (parsed.teamStates as Record<string, WorkflowStateNode[]>)
           : {},
+      teamCycles:
+        parsed.teamCycles !== null && typeof parsed.teamCycles === "object"
+          ? (parsed.teamCycles as Record<string, ActiveCycleInfo | null>)
+          : {},
+      celebratedIds,
     };
   } catch {
     return empty;
@@ -67,8 +88,12 @@ export function saveStore(state: StoredState): void {
       updated: state.updated,
       workspace: state.workspace,
       activeId: state.activeId,
+      pinnedActiveId: state.pinnedActiveId,
+      dismissedIds: state.dismissedIds.slice(-24),
       issues: state.issues.slice(0, 24),
       teamStates: state.teamStates,
+      teamCycles: state.teamCycles,
+      celebratedIds: state.celebratedIds.slice(-24),
     };
     localStorage.setItem(KEY, JSON.stringify(compact));
   } catch (e) {

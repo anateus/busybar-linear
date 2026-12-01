@@ -100,6 +100,143 @@ const CHECK_MARK_XPM = xpm(
   { g: DONE_GREEN },
 );
 
+/** 11x9 white checkmark badge for the back OLED celebration screen. */
+const BACK_CHECK_XPM = xpm(
+  [
+    ".........ww",
+    "........www",
+    ".......www.",
+    "ww....www..",
+    "www..www...",
+    ".wwwwww....",
+    "..wwww.....",
+    "...ww......",
+    "...........",
+  ],
+  { w: "#FFFFFF" },
+);
+
+/** Total frames in the Task Done front-screen celebration (0..5 animated, 6 settle/hold). */
+export const CELEBRATION_FRAMES = 7;
+
+const CONFETTI_COLORS: Record<string, string> = {
+  g: "#3FC069",
+  w: "#FFFFFF",
+  y: "#FACC15",
+  i: "#818CF8",
+  r: "#F2453D",
+  c: "#38BDF8",
+};
+
+/** [x0, y0, vx, vy, colorKey] confetti particles bursting across the 72x16 LED matrix. */
+const CONFETTI_PARTICLES: ReadonlyArray<readonly [number, number, number, number, string]> = [
+  [10, 7, -1.6, -2.2, "y"],
+  [12, 6, 1.4, -2.6, "c"],
+  [16, 8, 2.8, -1.8, "i"],
+  [22, 6, -1.2, -2.4, "r"],
+  [28, 7, 1.8, -2.5, "y"],
+  [34, 8, -2.1, -2.0, "g"],
+  [36, 5, 0.5, -2.8, "w"],
+  [40, 7, 2.3, -2.2, "c"],
+  [46, 8, -1.5, -2.1, "i"],
+  [50, 6, 1.9, -2.5, "y"],
+  [56, 7, 2.4, -1.9, "r"],
+  [60, 6, -1.8, -2.3, "g"],
+  [64, 8, 1.5, -2.0, "c"],
+  [18, 10, -2.4, -1.4, "w"],
+  [32, 10, 2.5, -1.5, "y"],
+  [48, 10, -2.2, -1.6, "r"],
+  [58, 10, 2.1, -1.3, "i"],
+  [66, 5, -1.4, -2.1, "w"],
+];
+
+/** Progressive 10x8 checkmark pixels (drawn in stages across frames 0..2, steady on 3..6). */
+const CHECK_STAGE_PIXELS: ReadonlyArray<ReadonlyArray<readonly [number, number, string]>> = [
+  // Stage 0: left downward stroke
+  [
+    [2, 7, "g"],
+    [2, 8, "g"],
+    [3, 8, "g"],
+    [3, 9, "g"],
+    [4, 9, "g"],
+    [4, 10, "g"],
+  ],
+  // Stage 1: vertex and lower upward stroke
+  [
+    [5, 10, "g"],
+    [5, 11, "g"],
+    [6, 9, "g"],
+    [6, 10, "g"],
+    [7, 8, "g"],
+    [7, 9, "g"],
+  ],
+  // Stage 2: upper tip
+  [
+    [8, 7, "g"],
+    [8, 8, "g"],
+    [9, 6, "g"],
+    [9, 7, "g"],
+    [10, 5, "g"],
+    [10, 6, "g"],
+  ],
+];
+
+/**
+ * Generates a 72x16 XPM2 frame for the Task Done celebration:
+ * progressive emerald checkmark draw-in + colorful RGB pixel confetti burst.
+ */
+export function celebrationXpm(frame: number): string {
+  const f = Math.max(0, Math.min(frame, CELEBRATION_FRAMES - 1));
+  const grid: string[][] = [];
+  for (let y = 0; y < 16; y += 1) {
+    const row: string[] = [];
+    for (let x = 0; x < FRONT_W; x += 1) row.push(".");
+    grid.push(row);
+  }
+
+  const put = (x: number, y: number, ch: string) => {
+    if (x >= 0 && x < FRONT_W && y >= 0 && y < 16) grid[y][x] = ch;
+  };
+
+  // Confetti burst on animated frames 0..5 (clear on settle frame 6)
+  if (f < CELEBRATION_FRAMES - 1) {
+    for (let i = 0; i < CONFETTI_PARTICLES.length; i += 1) {
+      const p = CONFETTI_PARTICLES[i];
+      // Subtle twinkle: drop a few particles on the tail frame so confetti fades naturally.
+      if (f === 5 && i % 2 === 0) continue;
+      const t = f + 0.5;
+      const px = Math.round(p[0] + p[2] * t);
+      const py = Math.round(p[1] + p[3] * t + 0.48 * t * t);
+      put(px, py, p[4]);
+      // Make a handful of early burst particles 2px wide for extra pop on frames 0..2.
+      if (f <= 2 && i % 3 === 0) put(px + 1, py, p[4]);
+    }
+  }
+
+  // Progressive checkmark draw-in
+  const maxStage = Math.min(f, CHECK_STAGE_PIXELS.length - 1);
+  for (let s = 0; s <= maxStage; s += 1) {
+    const pts = CHECK_STAGE_PIXELS[s];
+    for (let i = 0; i < pts.length; i += 1) {
+      put(pts[i][0], pts[i][1], pts[i][2]);
+    }
+  }
+
+  // Brief white glint around the checkmark tip when it completes on frame 2
+  if (f === 2) {
+    put(10, 4, "w");
+    put(11, 5, "w");
+    put(9, 5, "w");
+  } else if (f === 0) {
+    put(1, 6, "w");
+    put(5, 11, "w");
+  }
+
+  const rows: string[] = [];
+  for (let y = 0; y < 16; y += 1) rows.push(grid[y].join(""));
+  return xpm(rows, CONFETTI_COLORS);
+}
+
 /** 5x5 priority icon with distinct shape and color so priority never relies on color alone. */
 export function priorityXpm(priority: Priority): string {
   switch (priority) {
@@ -310,6 +447,13 @@ export interface ToastBanner {
   readonly subtitle: string;
 }
 
+export interface DoneCelebration {
+  readonly identifier: string;
+  readonly title: string;
+  readonly extraCount: number;
+  readonly frame: number;
+}
+
 export type ConfirmAction = "start" | "done" | "pause" | "cancel";
 
 export interface ConfirmOption {
@@ -340,6 +484,7 @@ export interface AppScreenState {
   readonly hasMore: boolean;
   readonly confirm: PendingConfirm | null;
   readonly toast: ToastBanner | null;
+  readonly celebration?: DoneCelebration | null;
   readonly addresses: readonly WebAddress[];
 }
 
@@ -355,6 +500,34 @@ function progressBar(index: number, total: number, color: string): Element[] {
 }
 
 export function frontFrame(s: AppScreenState): { elements: Element[]; led: string | null } {
+  const celeb = s.celebration ?? null;
+  if (celeb !== null) {
+    const f = Math.max(0, Math.min(celeb.frame, CELEBRATION_FRAMES - 1));
+    const bg = f === 0 ? "#124826FF" : f === 1 ? "#0E3B1FFF" : DONE_BG;
+    const headline =
+      f === 0
+        ? "DONE!"
+        : celeb.extraCount > 0
+          ? `${celeb.extraCount + 1} Done!`
+          : `Done ${celeb.identifier}`;
+    const headlineColor = f === 0 ? WHITE : DONE_GREEN;
+    const subline =
+      f === 0
+        ? " "
+        : celeb.extraCount > 0
+          ? `${celeb.identifier} +${celeb.extraCount} ${celeb.title}`
+          : celeb.title;
+    return {
+      elements: [
+        fRect("f_bg", 0, 0, FRONT_W, 16, bg, 0),
+        fText("f_l1", headline, 13, 0, headlineColor, { width: FRONT_W - 14, ...SCROLL }),
+        fText("f_l2", subline, 13, 8, WHITE, { width: FRONT_W - 14, ...SCROLL }),
+        fXpm("f_anim", celebrationXpm(f), 0, 0, 3),
+      ],
+      led: f === 0 ? DONE_GREEN : null,
+    };
+  }
+
   if (s.toast !== null) {
     const bg = s.toast.kind === "done" ? DONE_BG : s.toast.kind === "error" ? BUSY_BG : "#161B2EFF";
     const accent =
@@ -507,6 +680,7 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
 function issueMetaLine(issue: Issue): string {
   const parts: string[] = [];
   if (issue.stateName !== "") parts.push(issue.stateName);
+  if (issue.cycleName && issue.cycleName !== "") parts.push(issue.cycleName);
   if (issue.projectName !== "") parts.push(issue.projectName);
   if (issue.labelName !== "") parts.push(issue.labelName);
   return parts.join(" | ");
@@ -515,6 +689,31 @@ function issueMetaLine(issue: Issue): string {
 export function backFrame(s: AppScreenState): Element[] {
   if (!s.configured || s.authError) {
     return helpElements(s.addresses, s.authError ? "auth" : "none") as unknown as Element[];
+  }
+
+  const celeb = s.celebration ?? null;
+  if (celeb !== null) {
+    const lines = wrapLines(celeb.title, 24, 2);
+    const right = celeb.extraCount > 0 ? `+${celeb.extraCount} more` : "Nice!";
+    return [
+      bText("b_head", "TASK DONE", 0, 0, "bold", BACK_WHITE),
+      bText("b_right", right, BACK_W - 2, 1, "small", BACK_LIGHT, { align: "top_right" }),
+      bRect("b_div", 0, 11, BACK_W, 1, BACK_DIM),
+      {
+        id: "b_ico",
+        type: "xpmbitmap",
+        display: "back",
+        align: "top_left",
+        x: 0,
+        y: 16,
+        data: BACK_CHECK_XPM,
+        z_index: 2,
+      } as Element,
+      bText("b_code", celeb.identifier, 15, 16, "bold", BACK_WHITE),
+      bText("b_l1", lines[0], 0, 30, "normal", BACK_WHITE),
+      bText("b_l2", lines.length > 1 ? lines[1] : " ", 0, 42, "normal", BACK_LIGHT),
+      bText("b_hint", "Press any key", 0, 68, "small", BACK_GREY),
+    ];
   }
 
   if (s.toast !== null) {

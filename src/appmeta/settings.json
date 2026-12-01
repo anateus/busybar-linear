@@ -22,6 +22,67 @@
         }
       }
     },
+    "actions": {
+      "type": "group",
+      "label": "Task Actions",
+      "fields": {
+        "start_action": {
+          "type": "enum",
+          "label": "When picking up",
+          "description": "What START does in Linear when you pick up an issue on the bar.",
+          "default": "in_progress",
+          "options": [
+            {
+              "value": "in_progress",
+              "label": "Mark In Progress"
+            },
+            {
+              "value": "in_progress_cycle",
+              "label": "In Progress + current cycle"
+            },
+            {
+              "value": "cycle_only",
+              "label": "Move into current cycle"
+            },
+            {
+              "value": "on_it_only",
+              "label": "ON IT only (keep status)"
+            }
+          ]
+        },
+        "pause_action": {
+          "type": "enum",
+          "label": "When pausing",
+          "description": "What PAUSE does in Linear when you step away from the active issue.",
+          "default": "to_todo",
+          "options": [
+            {
+              "value": "to_todo",
+              "label": "Move to Todo"
+            },
+            {
+              "value": "to_todo_leave_cycle",
+              "label": "Todo + leave current cycle"
+            },
+            {
+              "value": "leave_cycle_only",
+              "label": "Leave current cycle only"
+            },
+            {
+              "value": "clear_on_it",
+              "label": "Clear ON IT only (keep status)"
+            }
+          ]
+        },
+        "on_it_label": {
+          "type": "string",
+          "label": "ON IT label (optional)",
+          "description": "Optional Linear label (e.g. on-it) added on Start and removed on Pause or Done. Leave blank to track ON IT locally.",
+          "default": "",
+          "max_length": 64
+        }
+      }
+    },
     "general": {
       "type": "group",
       "label": "General",
@@ -30,8 +91,12 @@
           "type": "enum",
           "label": "Sync every",
           "description": "How often to refresh your assigned issues from Linear.",
-          "default": "5",
+          "default": "1",
           "options": [
+            {
+              "value": "0.5",
+              "label": "30 sec"
+            },
             {
               "value": "1",
               "label": "1 min"

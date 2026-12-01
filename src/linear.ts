@@ -28,7 +28,23 @@ export interface Issue {
   readonly teamKey: string;
   readonly projectName: string;
   readonly labelName: string;
+  readonly labelNames?: readonly string[];
+  readonly cycleId?: string;
+  readonly cycleName?: string;
   readonly updatedAt: string;
+}
+
+export interface ActiveCycleInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly number: number;
+}
+
+export interface IssueLabelNode {
+  readonly id: string;
+  readonly name: string;
+  /** Team ID for a team-scoped label, or empty string for a workspace-level label. */
+  readonly teamId: string;
 }
 
 export interface BucketCursor {
@@ -44,11 +60,29 @@ export interface WorkflowStateNode {
   readonly position: number;
 }
 
+export interface CompletedIssue {
+  readonly id: string;
+  readonly identifier: string;
+  readonly title: string;
+  readonly completedAt: string;
+  readonly updatedAt: string;
+}
+
+export interface RemoteChanges {
+  readonly completed: CompletedIssue[];
+  readonly started: Issue[];
+  readonly paused: Issue[];
+  readonly added: Issue[];
+}
+
 export interface FetchIssuesResult {
   workspace: string;
   issues: Issue[];
+  recentlyCompleted: CompletedIssue[];
   buckets: BucketCursor[];
   teamStates: Record<string, WorkflowStateNode[]>;
+  teamCycles: Record<string, ActiveCycleInfo | null>;
+  onItLabels: IssueLabelNode[];
   error: string;
   authError: boolean;
 }
@@ -57,6 +91,13 @@ export interface LoadMoreResult {
   added: Issue[];
   bucket: BucketCursor;
   error: string;
+}
+
+export interface IssueUpdatePatch {
+  stateId?: string;
+  cycleId?: string | null;
+  addedLabelIds?: string[];
+  removedLabelIds?: string[];
 }
 
 export interface UpdateIssueResult {
@@ -68,6 +109,7 @@ export const LINEAR_ENDPOINT = "https://api.linear.app/graphql";
 export const PRIORITY_ORDER: readonly Priority[] = [1, 2, 3, 4, 0];
 export const INITIAL_BUCKET_LIMIT = 3;
 export const STARTED_LIMIT = 5;
+export const COMPLETED_LIMIT = 5;
 export const MORE_BUCKET_LIMIT = 4;
 
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -143,20 +185,85 @@ export function mergeIssues(existing: readonly Issue[], incoming: readonly Issue
   return sortByUrgency(out);
 }
 
+export interface PickActiveOptions {
+  /** Optional Linear label name that designates the ON IT issue. */
+  readonly onItLabel?: string;
+  /** Locally pinned ON IT issue ID (used for ON IT only / cycle-only modes). */
+  readonly pinnedId?: string | null;
+  /** Issue IDs explicitly paused while keeping their In Progress state. */
+  readonly dismissedIds?: readonly string[];
+  /** Whether to auto-grab any `started` issue when nothing is labeled or pinned (default true). */
+  readonly autoGrabStarted?: boolean;
+}
+
+/** Case-insensitive check for whether an issue carries a given Linear label name. */
+export function hasIssueLabel(issue: Issue, labelName: string): boolean {
+  const needle = labelName.trim().toLowerCase();
+  if (needle === "") return false;
+  if (issue.labelNames && issue.labelNames.length > 0) {
+    for (let i = 0; i < issue.labelNames.length; i += 1) {
+      if (issue.labelNames[i].trim().toLowerCase() === needle) return true;
+    }
+    return false;
+  }
+  return issue.labelName.trim().toLowerCase() === needle;
+}
+
 /**
- * Picks which issue is "currently being worked on":
- * - Keeps `preferredId` if it is still in a `started` state.
- * - Otherwise grabs the most urgent issue already in a `started` state.
+ * Picks which issue is "currently being worked on" (ON IT):
+ * 1. If `onItLabel` is configured, prefers an open issue carrying that label.
+ * 2. Else if `pinnedId` is set and still open (and not dismissed), keeps that pinned issue.
+ * 3. Else if `autoGrabStarted` is enabled (default), grabs the most urgent non-dismissed
+ *    `started` issue (preferring `preferredId`).
  */
-export function pickActiveIssue(issues: readonly Issue[], preferredId: string | null): Issue | null {
-  const started = sortByUrgency(issues.filter((x) => x.stateType === "started"));
-  if (started.length === 0) return null;
-  if (preferredId !== null) {
-    for (let i = 0; i < started.length; i += 1) {
-      if (started[i].id === preferredId) return started[i];
+export function pickActiveIssue(
+  issues: readonly Issue[],
+  preferredId: string | null,
+  options: PickActiveOptions = {},
+): Issue | null {
+  const dismissed: Record<string, boolean> = {};
+  if (options.dismissedIds) {
+    for (let i = 0; i < options.dismissedIds.length; i += 1) {
+      dismissed[options.dismissedIds[i]] = true;
     }
   }
-  return started[0];
+
+  const onItLabel = (options.onItLabel ?? "").trim();
+  if (onItLabel !== "") {
+    const labeled = sortByUrgency(issues.filter((x) => hasIssueLabel(x, onItLabel)));
+    if (labeled.length > 0) {
+      if (preferredId !== null) {
+        for (let i = 0; i < labeled.length; i += 1) {
+          if (labeled[i].id === preferredId) return labeled[i];
+        }
+      }
+      return labeled[0];
+    }
+  }
+
+  if (options.pinnedId) {
+    for (let i = 0; i < issues.length; i += 1) {
+      if (issues[i].id === options.pinnedId && !dismissed[issues[i].id]) {
+        return issues[i];
+      }
+    }
+  }
+
+  if (options.autoGrabStarted !== false) {
+    const started = sortByUrgency(
+      issues.filter((x) => x.stateType === "started" && !dismissed[x.id]),
+    );
+    if (started.length > 0) {
+      if (preferredId !== null) {
+        for (let i = 0; i < started.length; i += 1) {
+          if (started[i].id === preferredId) return started[i];
+        }
+      }
+      return started[0];
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -215,6 +322,112 @@ export function pickWorkflowState(
   return matching[0];
 }
 
+function parseIsoMs(iso: string): number {
+  if (iso === "") return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * Compares the previous issue snapshot with a fresh sync to detect changes made
+ * from another Linear client (web, desktop, mobile, integrations):
+ * - `completed`: verified via Linear's `completed` query (never guessed from missing pagination items)
+ * - `started` / `paused`: issues that entered or left a `started` (In Progress) state
+ * - `added`: newly assigned open issues updated after the previous sync
+ */
+export function detectRemoteChanges(
+  prevIssues: readonly Issue[],
+  nextIssues: readonly Issue[],
+  recentlyCompleted: readonly CompletedIssue[],
+  celebratedIds: readonly string[],
+  prevUpdatedMs: number,
+  onItLabel = "",
+): RemoteChanges {
+  if (prevIssues.length === 0 && prevUpdatedMs <= 0) {
+    return { completed: [], started: [], paused: [], added: [] };
+  }
+
+  const prevById: Record<string, Issue> = {};
+  for (let i = 0; i < prevIssues.length; i += 1) {
+    prevById[prevIssues[i].id] = prevIssues[i];
+  }
+
+  const celebrated: Record<string, boolean> = {};
+  for (let i = 0; i < celebratedIds.length; i += 1) {
+    celebrated[celebratedIds[i]] = true;
+  }
+
+  const completed: CompletedIssue[] = [];
+  for (let i = 0; i < recentlyCompleted.length; i += 1) {
+    const item = recentlyCompleted[i];
+    if (celebrated[item.id]) continue;
+    const wasOpen = prevById[item.id] !== undefined;
+    const doneMs = parseIsoMs(item.completedAt || item.updatedAt);
+    const doneAfterPrevSync = prevUpdatedMs > 0 && doneMs > prevUpdatedMs;
+    if (wasOpen || doneAfterPrevSync) {
+      completed.push(item);
+    }
+  }
+
+  const trimmedOnIt = onItLabel.trim();
+  const started: Issue[] = [];
+  const paused: Issue[] = [];
+  const added: Issue[] = [];
+  for (let i = 0; i < nextIssues.length; i += 1) {
+    const cur = nextIssues[i];
+    const prev = prevById[cur.id];
+    const curLabeled = trimmedOnIt !== "" && hasIssueLabel(cur, trimmedOnIt);
+    if (prev === undefined) {
+      const updMs = parseIsoMs(cur.updatedAt);
+      if (curLabeled || cur.stateType === "started") {
+        if (prevUpdatedMs <= 0 || updMs > prevUpdatedMs) started.push(cur);
+      } else if (prevUpdatedMs > 0 && updMs > prevUpdatedMs) {
+        added.push(cur);
+      }
+    } else {
+      const prevLabeled = trimmedOnIt !== "" && hasIssueLabel(prev, trimmedOnIt);
+      if ((!prevLabeled && curLabeled) || (prev.stateType !== "started" && cur.stateType === "started")) {
+        started.push(cur);
+      } else if ((prevLabeled && !curLabeled) || (prev.stateType === "started" && cur.stateType !== "started")) {
+        paused.push(cur);
+      }
+    }
+  }
+
+  return { completed, started, paused, added };
+}
+
+interface RawCompletedNode {
+  id?: string;
+  identifier?: string;
+  title?: string;
+  completedAt?: string | null;
+  updatedAt?: string;
+}
+
+export function parseCompletedNode(raw: RawCompletedNode): CompletedIssue | null {
+  if (!raw || typeof raw.id !== "string" || typeof raw.identifier !== "string") return null;
+  return {
+    id: raw.id,
+    identifier: raw.identifier,
+    title: typeof raw.title === "string" ? raw.title : "",
+    completedAt: typeof raw.completedAt === "string" ? raw.completedAt : "",
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
+  };
+}
+
+interface RawCycleNode {
+  id?: string;
+  name?: string | null;
+  number?: number;
+}
+
+interface RawLabelNode {
+  id?: string;
+  name?: string;
+  team?: { id?: string } | null;
+}
+
 interface RawIssueNode {
   id?: string;
   identifier?: string;
@@ -224,12 +437,41 @@ interface RawIssueNode {
   state?: { id?: string; name?: string; type?: string } | null;
   team?: { id?: string; key?: string } | null;
   project?: { name?: string } | null;
+  cycle?: RawCycleNode | null;
   labels?: { nodes?: Array<{ name?: string }> } | null;
 }
 
 interface RawConnection {
   nodes?: RawIssueNode[];
   pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+}
+
+function parseCycleNode(raw?: RawCycleNode | null): ActiveCycleInfo | null {
+  if (!raw || typeof raw.id !== "string" || raw.id === "") return null;
+  const num = typeof raw.number === "number" ? raw.number : 0;
+  const name =
+    typeof raw.name === "string" && raw.name.trim() !== ""
+      ? raw.name.trim()
+      : num > 0
+        ? `Cycle ${num}`
+        : "Cycle";
+  return { id: raw.id, name, number: num };
+}
+
+function parseLabelNodes(raw?: RawLabelNode[] | null): IssueLabelNode[] {
+  const out: IssueLabelNode[] = [];
+  if (!raw) return out;
+  for (let i = 0; i < raw.length; i += 1) {
+    const n = raw[i];
+    if (typeof n?.id === "string" && typeof n.name === "string" && n.name.trim() !== "") {
+      out.push({
+        id: n.id,
+        name: n.name.trim(),
+        teamId: typeof n.team?.id === "string" ? n.team.id : "",
+      });
+    }
+  }
+  return out;
 }
 
 function clampPriority(n: unknown): Priority {
@@ -252,7 +494,13 @@ function normalizeStateType(t: unknown): WorkflowStateType {
 
 export function parseIssueNode(raw: RawIssueNode): Issue | null {
   if (!raw || typeof raw.id !== "string" || typeof raw.identifier !== "string") return null;
-  const firstLabel = raw.labels?.nodes?.[0]?.name;
+  const labelNames: string[] = [];
+  const rawLabels = raw.labels?.nodes || [];
+  for (let i = 0; i < rawLabels.length; i += 1) {
+    const nm = rawLabels[i]?.name;
+    if (typeof nm === "string" && nm.trim() !== "") labelNames.push(nm.trim());
+  }
+  const cycle = parseCycleNode(raw.cycle);
   return {
     id: raw.id,
     identifier: raw.identifier,
@@ -264,7 +512,10 @@ export function parseIssueNode(raw: RawIssueNode): Issue | null {
     teamId: raw.team?.id ?? "",
     teamKey: raw.team?.key ?? "",
     projectName: raw.project?.name ?? "",
-    labelName: typeof firstLabel === "string" ? firstLabel : "",
+    labelName: labelNames[0] ?? "",
+    labelNames,
+    cycleId: cycle ? cycle.id : "",
+    cycleName: cycle ? cycle.name : "",
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
   };
 }
@@ -278,7 +529,8 @@ const ISSUE_FIELDS = `
   state { id name type }
   team { id key }
   project { name }
-  labels(first: 1) { nodes { name } }
+  cycle { id name number }
+  labels(first: 10) { nodes { name } }
 `;
 
 function excludedTypes(includeBacklog: boolean): string[] {
@@ -368,9 +620,34 @@ export async function fetchInitialIssues(
   apiKey: string,
   includeBacklog: boolean,
   fetchImpl: typeof fetch = fetch,
+  onItLabel = "",
 ): Promise<FetchIssuesResult> {
+  const trimmedOnIt = onItLabel.trim();
+  const varDecl =
+    trimmedOnIt !== ""
+      ? "$startedN: Int!, $completedN: Int!, $bucketN: Int!, $excluded: [String!]!, $onItLabel: String!"
+      : "$startedN: Int!, $completedN: Int!, $bucketN: Int!, $excluded: [String!]!";
+  const onItViewerField =
+    trimmedOnIt !== ""
+      ? `
+        onIt: assignedIssues(
+          first: $startedN
+          orderBy: updatedAt
+          filter: { labels: { name: { eqIgnoreCase: $onItLabel } }, state: { type: { nin: ["completed", "canceled"] } } }
+        ) {
+          nodes { ${ISSUE_FIELDS} }
+        }`
+      : "";
+  const onItLabelsField =
+    trimmedOnIt !== ""
+      ? `
+      onItLabels: issueLabels(first: 10, filter: { name: { eqIgnoreCase: $onItLabel } }) {
+        nodes { id name team { id } }
+      }`
+      : "";
+
   const query = `
-    query BusyBarInitial($startedN: Int!, $bucketN: Int!, $excluded: [String!]!) {
+    query BusyBarInitial(${varDecl}) {
       organization {
         urlKey
       }
@@ -381,6 +658,13 @@ export async function fetchInitialIssues(
           filter: { state: { type: { eq: "started" } } }
         ) {
           nodes { ${ISSUE_FIELDS} }
+        }${onItViewerField}
+        completed: assignedIssues(
+          first: $completedN
+          orderBy: updatedAt
+          filter: { state: { type: { eq: "completed" } } }
+        ) {
+          nodes { id identifier title completedAt updatedAt }
         }
         p1: assignedIssues(first: $bucketN, orderBy: updatedAt, filter: { priority: { eq: 1 }, state: { type: { nin: $excluded } } }) {
           nodes { ${ISSUE_FIELDS} }
@@ -406,16 +690,18 @@ export async function fetchInitialIssues(
       teams(first: 10) {
         nodes {
           id
+          activeCycle { id name number }
           states(first: 25) {
             nodes { id name type position }
           }
         }
-      }
+      }${onItLabelsField}
     }
   `;
 
   interface RawTeamNode {
     id?: string;
+    activeCycle?: RawCycleNode | null;
     states?: { nodes?: Array<{ id?: string; name?: string; type?: string; position?: number }> };
   }
 
@@ -425,6 +711,8 @@ export async function fetchInitialIssues(
     };
     viewer?: {
       started?: RawConnection;
+      onIt?: RawConnection;
+      completed?: { nodes?: RawCompletedNode[] };
       p1?: RawConnection;
       p2?: RawConnection;
       p3?: RawConnection;
@@ -434,25 +722,30 @@ export async function fetchInitialIssues(
     teams?: {
       nodes?: RawTeamNode[];
     };
+    onItLabels?: {
+      nodes?: RawLabelNode[];
+    };
   }
 
-  const res = await graphql<InitialData>(
-    apiKey,
-    query,
-    {
-      startedN: STARTED_LIMIT,
-      bucketN: INITIAL_BUCKET_LIMIT,
-      excluded: excludedTypes(includeBacklog),
-    },
-    fetchImpl,
-  );
+  const variables: Record<string, unknown> = {
+    startedN: STARTED_LIMIT,
+    completedN: COMPLETED_LIMIT,
+    bucketN: INITIAL_BUCKET_LIMIT,
+    excluded: excludedTypes(includeBacklog),
+  };
+  if (trimmedOnIt !== "") variables.onItLabel = trimmedOnIt;
+
+  const res = await graphql<InitialData>(apiKey, query, variables, fetchImpl);
 
   if (res.error !== "" || res.data?.viewer === undefined) {
     return {
       workspace: "",
       issues: [],
+      recentlyCompleted: [],
       buckets: [],
       teamStates: {},
+      teamCycles: {},
+      onItLabels: [],
       error: res.error !== "" ? res.error : "empty response",
       authError: res.authError,
     };
@@ -461,6 +754,12 @@ export async function fetchInitialIssues(
   const workspace =
     typeof res.data.organization?.urlKey === "string" ? res.data.organization.urlKey.trim() : "";
   const viewer = res.data.viewer;
+  const recentlyCompleted: CompletedIssue[] = [];
+  const rawCompleted = viewer.completed?.nodes || [];
+  for (let i = 0; i < rawCompleted.length; i += 1) {
+    const item = parseCompletedNode(rawCompleted[i]);
+    if (item !== null) recentlyCompleted.push(item);
+  }
   const collected: Issue[] = [];
   const pushConn = (conn?: RawConnection) => {
     const nodes = conn?.nodes || [];
@@ -471,6 +770,7 @@ export async function fetchInitialIssues(
   };
 
   pushConn(viewer.started);
+  pushConn(viewer.onIt);
   const bucketMap: Record<Priority, RawConnection | undefined> = {
     1: viewer.p1,
     2: viewer.p2,
@@ -491,10 +791,12 @@ export async function fetchInitialIssues(
   }
 
   const teamStates: Record<string, WorkflowStateNode[]> = {};
+  const teamCycles: Record<string, ActiveCycleInfo | null> = {};
   const teamNodes = res.data.teams?.nodes || [];
   for (let i = 0; i < teamNodes.length; i += 1) {
     const team = teamNodes[i];
     if (typeof team.id !== "string") continue;
+    teamCycles[team.id] = parseCycleNode(team.activeCycle);
     const rawStates = team.states?.nodes || [];
     const parsed: WorkflowStateNode[] = [];
     for (let k = 0; k < rawStates.length; k += 1) {
@@ -515,8 +817,11 @@ export async function fetchInitialIssues(
   return {
     workspace,
     issues: mergeIssues([], collected),
+    recentlyCompleted,
     buckets,
     teamStates,
+    teamCycles,
+    onItLabels: parseLabelNodes(res.data.onItLabels?.nodes),
     error: "",
     authError: false,
   };
@@ -591,10 +896,11 @@ export async function fetchTeamWorkflowStates(
   apiKey: string,
   teamId: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ states: WorkflowStateNode[]; error: string }> {
+): Promise<{ states: WorkflowStateNode[]; activeCycle: ActiveCycleInfo | null; error: string }> {
   const query = `
     query BusyBarTeamStates($teamId: String!) {
       team(id: $teamId) {
+        activeCycle { id name number }
         states {
           nodes { id name type position }
         }
@@ -603,12 +909,15 @@ export async function fetchTeamWorkflowStates(
   `;
 
   interface StatesData {
-    team?: { states?: { nodes?: Array<{ id?: string; name?: string; type?: string; position?: number }> } };
+    team?: {
+      activeCycle?: RawCycleNode | null;
+      states?: { nodes?: Array<{ id?: string; name?: string; type?: string; position?: number }> };
+    };
   }
 
   const res = await graphql<StatesData>(apiKey, query, { teamId }, fetchImpl);
   if (res.error !== "" || res.data?.team?.states?.nodes === undefined) {
-    return { states: [], error: res.error !== "" ? res.error : "no team states" };
+    return { states: [], activeCycle: null, error: res.error !== "" ? res.error : "no team states" };
   }
 
   const out: WorkflowStateNode[] = [];
@@ -624,18 +933,112 @@ export async function fetchTeamWorkflowStates(
       });
     }
   }
-  return { states: out, error: "" };
+  return { states: out, activeCycle: parseCycleNode(res.data.team.activeCycle), error: "" };
 }
 
-export async function updateIssueState(
+/** Picks the best matching label node for a team (prefers team-scoped label, falls back to workspace label). */
+export function resolveLabelForTeam(
+  labels: readonly IssueLabelNode[],
+  teamId: string,
+): IssueLabelNode | null {
+  let workspaceMatch: IssueLabelNode | null = null;
+  for (let i = 0; i < labels.length; i += 1) {
+    const l = labels[i];
+    if (l.teamId !== "" && l.teamId === teamId) return l;
+    if (l.teamId === "" && workspaceMatch === null) workspaceMatch = l;
+  }
+  return workspaceMatch;
+}
+
+/**
+ * Finds an existing Linear label matching `labelName` (case-insensitive) for `teamId`
+ * or at workspace level, optionally creating a workspace-level label if none exists.
+ */
+export async function findOrCreateIssueLabel(
+  apiKey: string,
+  labelName: string,
+  teamId: string,
+  cachedLabels: readonly IssueLabelNode[],
+  createIfMissing: boolean,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ label: IssueLabelNode | null; labels: IssueLabelNode[]; error: string }> {
+  const name = labelName.trim();
+  if (name === "") return { label: null, labels: [...cachedLabels], error: "" };
+
+  const cached = resolveLabelForTeam(cachedLabels, teamId);
+  if (cached !== null) return { label: cached, labels: [...cachedLabels], error: "" };
+
+  const query = `
+    query BusyBarFindLabel($name: String!) {
+      issueLabels(first: 10, filter: { name: { eqIgnoreCase: $name } }) {
+        nodes { id name team { id } }
+      }
+    }
+  `;
+  interface FindData {
+    issueLabels?: { nodes?: RawLabelNode[] };
+  }
+  const foundRes = await graphql<FindData>(apiKey, query, { name }, fetchImpl);
+  if (foundRes.error !== "") {
+    return { label: null, labels: [...cachedLabels], error: foundRes.error };
+  }
+  const found = parseLabelNodes(foundRes.data?.issueLabels?.nodes);
+  const matched = resolveLabelForTeam(found, teamId);
+  if (matched !== null || !createIfMissing) {
+    return { label: matched, labels: found, error: "" };
+  }
+
+  const createQuery = `
+    mutation BusyBarCreateLabel($input: IssueLabelCreateInput!) {
+      issueLabelCreate(input: $input) {
+        success
+        issueLabel { id name team { id } }
+      }
+    }
+  `;
+  interface CreateData {
+    issueLabelCreate?: { success?: boolean; issueLabel?: RawLabelNode };
+  }
+  const createdRes = await graphql<CreateData>(
+    apiKey,
+    createQuery,
+    { input: { name, color: "#F2453D" } },
+    fetchImpl,
+  );
+  if (createdRes.error !== "" || !createdRes.data?.issueLabelCreate?.success) {
+    return {
+      label: null,
+      labels: found,
+      error: createdRes.error !== "" ? createdRes.error : "label create failed",
+    };
+  }
+  const created = parseLabelNodes(
+    createdRes.data.issueLabelCreate.issueLabel ? [createdRes.data.issueLabelCreate.issueLabel] : [],
+  );
+  const label = created[0] ?? null;
+  return { label, labels: label ? [...found, label] : found, error: "" };
+}
+
+/** Updates one or more fields (workflow state, cycle, added/removed labels) in a single Linear mutation. */
+export async function updateIssue(
   apiKey: string,
   issueId: string,
-  stateId: string,
+  patch: IssueUpdatePatch,
   fetchImpl: typeof fetch = fetch,
 ): Promise<UpdateIssueResult> {
+  const input: Record<string, unknown> = {};
+  if (patch.stateId !== undefined) input.stateId = patch.stateId;
+  if (patch.cycleId !== undefined) input.cycleId = patch.cycleId;
+  if (patch.addedLabelIds !== undefined && patch.addedLabelIds.length > 0) {
+    input.addedLabelIds = patch.addedLabelIds;
+  }
+  if (patch.removedLabelIds !== undefined && patch.removedLabelIds.length > 0) {
+    input.removedLabelIds = patch.removedLabelIds;
+  }
+
   const query = `
-    mutation BusyBarIssueUpdate($id: String!, $stateId: String!) {
-      issueUpdate(id: $id, input: { stateId: $stateId }) {
+    mutation BusyBarIssueUpdate($id: String!, $input: IssueUpdateInput!) {
+      issueUpdate(id: $id, input: $input) {
         success
         issue { ${ISSUE_FIELDS} }
       }
@@ -646,10 +1049,19 @@ export async function updateIssueState(
     issueUpdate?: { success?: boolean; issue?: RawIssueNode };
   }
 
-  const res = await graphql<UpdateData>(apiKey, query, { id: issueId, stateId }, fetchImpl);
+  const res = await graphql<UpdateData>(apiKey, query, { id: issueId, input }, fetchImpl);
   if (res.error !== "" || !res.data?.issueUpdate?.success) {
     return { issue: null, error: res.error !== "" ? res.error : "update rejected" };
   }
   const updated = res.data.issueUpdate.issue ? parseIssueNode(res.data.issueUpdate.issue) : null;
   return { issue: updated, error: "" };
+}
+
+export async function updateIssueState(
+  apiKey: string,
+  issueId: string,
+  stateId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<UpdateIssueResult> {
+  return updateIssue(apiKey, issueId, { stateId }, fetchImpl);
 }
