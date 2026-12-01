@@ -1,5 +1,8 @@
 # Linear for BUSY Bar
 
+> [!NOTE]
+> **Unofficial community app.** This project is not affiliated with, endorsed by, or supported by Linear Orbit, Inc. "Linear" is a trademark of its respective owner and is used here only to describe compatibility with the Linear API.
+
 Browse your Linear **My Issues / Assigned** directly on the BUSY Bar from most urgent to least urgent, mark an issue **In Progress** to display it as your live **BUSY** status on the bar, and mark it **Done** with the big Start/Pause button.
 
 ## Features
