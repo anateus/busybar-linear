@@ -20,11 +20,12 @@ export const DONE_GREEN = "#3FC069FF";
 const DONE_TEXT = "#58EA8EFF";
 const PAUSE_AMBER = "#F7B93EFF";
 const START_INDIGO = "#A5B4FCFF";
-const LINEAR_INDIGO = "#6366F1FF";
 const WHITE = "#FFFFFFFF";
 const LIGHT = "#DDE2ECFF";
 const GREY = "#98A0B2FF";
-const TRACK_BG = "#161A28FF";
+const CYCLE_CYAN = "#7DD3FCFF";
+const PROG_CORAL = "#FF8A84FF";
+const BACKLOG_SLATE = "#7D869EFF";
 
 const BACK_WHITE = "#FFFFFFFF";
 const BACK_LIGHT = "#D0D0D0FF";
@@ -214,7 +215,7 @@ const CANCEL_PANEL_XPM = bevelPanelXpm({
   g3: "#0E1017",
 });
 
-/** 21x8 glossy 3D beveled red "ON IT" pill with top specular rim, gradient face, and drop shadow. */
+/** 21x7 glossy 3D beveled red "ON IT" pill with top specular rim, gradient face, and ruby bevel. */
 function makeOnItPillXpm(): string {
   const glyphs: Record<string, string[]> = {
     O: ["www", "w.w", "w.w", "w.w", "www"],
@@ -242,8 +243,7 @@ function makeOnItPillXpm(): string {
   const w = bodyRows[0].length;
   const topCap = `.h${"H".repeat(w - 4)}h.`;
   const botCap = `.c${"s".repeat(w - 4)}c.`;
-  const shadow = `..${"k".repeat(w - 4)}..`;
-  return xpm([topCap, ...bodyRows, botCap, shadow], {
+  return xpm([topCap, ...bodyRows, botCap], {
     H: "#FF948F",
     h: "#FF6863",
     r: "#F23832",
@@ -251,7 +251,6 @@ function makeOnItPillXpm(): string {
     d: "#B5141A",
     s: "#7D0B10",
     c: "#4F0609",
-    k: "#140203",
     w: "#FFFFFF",
     p: "#FFE2E0",
   });
@@ -588,8 +587,9 @@ function fText(
   y: number,
   color: string,
   options: Record<string, unknown> = {},
+  preserveSpaces = false,
 ): Element {
-  const safe = asciiText(value);
+  const safe = preserveSpaces ? value : asciiText(value);
   return {
     id,
     type: "text",
@@ -602,31 +602,6 @@ function fText(
     color,
     z_index: 2,
     ...options,
-  } as Element;
-}
-
-function fRect(
-  id: string,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  color: string,
-  z = 0,
-): Element {
-  return {
-    id,
-    type: "rectangle",
-    display: "front",
-    align: "top_left",
-    x,
-    y,
-    width,
-    height,
-    fill: "solid",
-    fill_colors: [color],
-    border_width: 0,
-    z_index: z,
   } as Element;
 }
 
@@ -751,6 +726,21 @@ export interface PendingConfirm {
   readonly selectedIndex: number;
 }
 
+export interface TitleTickerState {
+  /** Current 0-based page index within splitTitlePages(title). */
+  readonly page: number;
+  /** When true, runs a single native 60fps fast LVGL scroll from the previous page into `page`. */
+  readonly sliding: boolean;
+}
+
+/** Native LVGL fast-slide rate in px/min (3600 px/min = 60 px/s, 3x faster than standard scroll). */
+export const TITLE_SLIDE_RATE = 3600;
+/**
+ * Pre-arm delay (ms) sent in `scroll_start_delay` so the slide HTTP request completes
+ * while LVGL is still holding statically, keeping every shift at a consistent 60 px/s.
+ */
+export const TITLE_PREARM_DELAY_MS = 800;
+
 export interface AppScreenState {
   readonly now: number;
   readonly configured: boolean;
@@ -768,19 +758,327 @@ export interface AppScreenState {
   readonly confirm: PendingConfirm | null;
   readonly toast: ToastBanner | null;
   readonly celebration?: DoneCelebration | null;
+  readonly titleTicker?: TitleTickerState;
   readonly addresses: readonly WebAddress[];
 }
 
-function progressBar(index: number, total: number, color: string): Element[] {
-  if (total <= 1) return [];
-  const trackW = FRONT_W - 4;
-  const segW = Math.max(6, Math.round(trackW / total));
-  const maxX = trackW - segW;
-  const x = 2 + Math.round((index / (total - 1)) * maxX);
+const EMPTY_ARROW_XPM = xpm(["..", "..", "..", ".."], {});
+
+/**
+ * 2x4 area-weighted subpixel-antialiased JRPG filled triangles in subtle neutral grays.
+ * Left triangle (past content) is intentionally dimmer than the right triangle (upcoming content).
+ */
+const LEFT_ARROW_BUSY_XPM = xpm(
+  [
+    ".a",
+    "mH",
+    "sH",
+    ".b",
+  ],
+  { H: "#786668", a: "#58484A", m: "#544446", s: "#48383A", b: "#3D2E30" },
+);
+
+const RIGHT_ARROW_BUSY_XPM = xpm(
+  [
+    "a.",
+    "Hm",
+    "Hs",
+    "b.",
+  ],
+  { H: "#C2B4B6", a: "#8C7D80", m: "#86777A", s: "#736467", b: "#625356" },
+);
+
+const LEFT_ARROW_BROWSE_XPM = xpm(
+  [
+    ".a",
+    "mH",
+    "sH",
+    ".b",
+  ],
+  { H: "#687080", a: "#4A505E", m: "#474D5B", s: "#3D424F", b: "#343945" },
+);
+
+const RIGHT_ARROW_BROWSE_XPM = xpm(
+  [
+    "a.",
+    "Hm",
+    "Hs",
+    "b.",
+  ],
+  { H: "#B6BECB", a: "#7E8696", m: "#7A8291", s: "#68707F", b: "#585F6E" },
+);
+
+/**
+ * Exact ASCII pixel advance widths extracted from BUSY Bar's `busy_regular_5.font` (`small`).
+ * Used for both word-boundary page splitting and pixel-accurate slide landing timing.
+ */
+export function estimateSmallPx(text: string): number {
+  let px = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charAt(i);
+    if (" !',.:Iil|".indexOf(ch) >= 0) px += 2;
+    else if ("()-/1;[\\]fjrt".indexOf(ch) >= 0) px += 3;
+    else if ("#MWmw".indexOf(ch) >= 0) px += 6;
+    else if ("%&@ABCDEFGHKNOPQRSU~".indexOf(ch) >= 0) px += 5;
+    else px += 4;
+  }
+  return px;
+}
+
+export interface TitleChunk {
+  readonly text: string;
+  /** Joiner before the next chunk: `" "` when cut at a word space, `""` when cut mid-word. */
+  readonly joinAfter: string;
+}
+
+/**
+ * Splits an issue title into fixed-pixel-width stops sized for the 72x16 front strip.
+ * Each hold renders the continuous remaining title right up to 1px before the right
+ * triangle (`▸`), which acts as the continuation marker, so every stop fills the full
+ * strip with no trailing empty gaps.
+ */
+export function splitTitleChunks(raw: string, fullWidthPx = 67, pagedWidthPx = 61): TitleChunk[] {
+  const clean = asciiText(raw).trim();
+  if (clean === "") return [{ text: " ", joinAfter: "" }];
+  if (estimateSmallPx(clean) <= fullWidthPx) return [{ text: clean, joinAfter: "" }];
+
+  const firstPageWidth = Math.max(pagedWidthPx, fullWidthPx - 2);
+  const lastPageWidth = pagedWidthPx + 3;
+  const chunks: TitleChunk[] = [];
+  let pos = 0;
+
+  while (pos < clean.length) {
+    while (pos < clean.length && clean.charAt(pos) === " ") pos += 1;
+    if (pos >= clean.length) break;
+
+    const rest = clean.slice(pos);
+    if (chunks.length > 0 && estimateSmallPx(rest) <= lastPageWidth) {
+      chunks.push({ text: rest, joinAfter: "" });
+      break;
+    }
+
+    const lim = chunks.length === 0 ? firstPageWidth : pagedWidthPx;
+    let end = pos + 1;
+    while (end < clean.length && estimateSmallPx(clean.slice(pos, end + 1)) <= lim) {
+      end += 1;
+    }
+
+    let text = clean.slice(pos, end);
+    let joinAfter = "";
+    if (text.endsWith(" ")) {
+      text = text.trimEnd();
+      joinAfter = " ";
+    } else if (end < clean.length && clean.charAt(end) === " ") {
+      joinAfter = " ";
+      end += 1;
+    }
+
+    chunks.push({ text, joinAfter });
+    pos = end;
+  }
+
+  if (chunks.length === 0) return [{ text: clean, joinAfter: "" }];
+  chunks[chunks.length - 1] = { text: chunks[chunks.length - 1].text, joinAfter: "" };
+  return chunks;
+}
+
+/**
+ * Splits an issue title into fixed-width stop pages sized for the 72x16 front strip.
+ * Short titles that fit on one screen return a 1-element array (no arrows/ticker).
+ */
+export function splitTitlePages(raw: string, fullWidthPx = 67, pagedWidthPx = 61): string[] {
+  return splitTitleChunks(raw, fullWidthPx, pagedWidthPx).map((c) => c.text);
+}
+
+/** Reconstructs the continuous remaining title starting at `startIdx`. */
+function restTitleFrom(chunks: readonly TitleChunk[], startIdx: number): string {
+  let out = "";
+  for (let i = startIdx; i < chunks.length; i += 1) {
+    out += chunks[i].text;
+    if (i < chunks.length - 1) out += chunks[i].joinAfter;
+  }
+  return out;
+}
+
+/**
+ * Always-visible 68x1 segmented scrollbar XPM2 at y=15.
+ * Alternating neutral dark/light subdivisions implicitly convey issue count;
+ * the active issue's subdivision glows with a 3D specular center highlight.
+ */
+export function scrollbarXpm(
+  index: number,
+  total: number,
+  hasMore: boolean,
+  activeTheme: boolean,
+): string {
+  const w = FRONT_W - 4;
+  const count = Math.max(1, total);
+  const clamped = Math.min(Math.max(index, 0), count - 1);
+  const slots = Math.min(count, 34);
+  const activeSlot =
+    count <= 34 ? clamped : Math.min(slots - 1, Math.floor((clamped * slots) / count));
+  const a0 = Math.floor((activeSlot * w) / slots);
+  const a1 = Math.max(a0 + 1, Math.floor(((activeSlot + 1) * w) / slots));
+
+  let row = "";
+  for (let px = 0; px < w; px += 1) {
+    const slot = Math.min(slots - 1, Math.floor((px * slots) / w));
+    if (slot === activeSlot) {
+      row += a1 - a0 >= 3 && px > a0 && px < a1 - 1 ? "H" : "A";
+    } else if (hasMore && px === w - 1) {
+      row += "m";
+    } else {
+      row += slot % 2 === 0 ? "a" : "b";
+    }
+  }
+
+  return xpm(
+    [row],
+    activeTheme
+      ? { a: "#421A1D", b: "#6E2E33", A: "#F2453D", H: "#FF9B96", m: "#B8565C" }
+      : { a: "#293042", b: "#49536B", A: "#6366F1", H: "#B4C2FF", m: "#8892B0" },
+  );
+}
+
+/**
+ * Compact top-right ticket metadata badge for the front Browse screen
+ * (replaces the old 1/20+ page counter now that the segmented scrollbar shows position).
+ */
+export function browseMetaBadge(
+  issue: Issue,
+  isCurrent: boolean,
+): { text: string; color: string } {
+  if (isCurrent) return { text: "ON IT", color: BUSY_RED };
+  if (issue.stateType === "started") {
+    const lower = issue.stateName.trim().toLowerCase();
+    if (lower.indexOf("review") >= 0) return { text: "REVW", color: PROG_CORAL };
+    if (lower.indexOf("qa") >= 0 || lower.indexOf("test") >= 0) return { text: "TEST", color: PROG_CORAL };
+    return { text: "PROG", color: PROG_CORAL };
+  }
+  if (issue.cycleName && issue.cycleName !== "") {
+    const m = issue.cycleName.match(/(\d+)/);
+    return { text: m ? `C${m[1]}` : "CYC", color: CYCLE_CYAN };
+  }
+  if (issue.stateType === "triage") return { text: "TRIG", color: PAUSE_AMBER };
+  if (issue.stateType === "backlog") return { text: "BKLG", color: BACKLOG_SLATE };
+  return { text: "TODO", color: START_INDIGO };
+}
+
+function titleSlideSpec(
+  chunks: readonly TitleChunk[],
+  prevIdx: number,
+  nextIdx: number,
+  padX: number,
+): { text: string; leftX: number; rightX: number; hasPrev: boolean; hasNext: boolean; distPx: number } {
+  const prev = chunks[prevIdx] ?? { text: "", joinAfter: " " };
+  const wrapping = nextIdx === 0;
+  const hasPrev = wrapping ? true : prevIdx > 0;
+  const hasNext = !wrapping;
+  const leftX = !wrapping && prevIdx > 0 ? 6 : padX;
+  const rightX = hasNext ? FRONT_W - 5 : FRONT_W - padX;
+  const availW = Math.max(12, rightX - leftX);
+  const padTail = " ".repeat(Math.ceil((FRONT_W + 10) / 2));
+
+  if (wrapping) {
+    // Keep f_arr_l visible during the pre-arm/slide so the 800ms pre-arm stays 100%
+    // pixel-identical to the last-page hold, prepend spaces matching (6 - padX) so the
+    // last stop starts at x=6, and pad past the right edge so page 0 glides in off-screen.
+    const leadSpaces = padX <= 2 ? "  " : " ";
+    const tailText = restTitleFrom(chunks, prevIdx);
+    const tailEndPx = estimateSmallPx(`${leadSpaces}${tailText}`);
+    const wrapGapPx = Math.max(8, availW - tailEndPx + 2);
+    const wrapGap = " ".repeat(Math.ceil(wrapGapPx / 2));
+    const prefix = `${leadSpaces}${tailText}${wrapGap}`;
+    return {
+      text: `${prefix}${restTitleFrom(chunks, 0)}${padTail}`,
+      leftX,
+      rightX,
+      hasPrev,
+      hasNext,
+      distPx: Math.max(8, estimateSmallPx(prefix)),
+    };
+  }
+
+  const nextLeftX = 6;
+  const distPx = Math.max(8, estimateSmallPx(`${prev.text}${prev.joinAfter}`) - (nextLeftX - leftX));
+  return {
+    text: `${restTitleFrom(chunks, prevIdx)}${padTail}`,
+    leftX,
+    rightX,
+    hasPrev,
+    hasNext,
+    distPx,
+  };
+}
+
+/** Computes how many milliseconds a native fast slide takes to move from `prevIdx` into `nextIdx`. */
+export function titleSlideDurationMs(
+  rawOrChunks: string | readonly TitleChunk[],
+  prevIdx: number,
+  nextIdx: number,
+  padX = 2,
+): number {
+  const chunks = typeof rawOrChunks === "string" ? splitTitleChunks(rawOrChunks) : rawOrChunks;
+  if (chunks.length <= 1) return 0;
+  const spec = titleSlideSpec(chunks, prevIdx, nextIdx, padX);
+  return Math.max(180, Math.round((spec.distPx * 60000) / TITLE_SLIDE_RATE));
+}
+
+export function titleTickerElements(
+  rawTitle: string,
+  y: number,
+  padX: number,
+  color: string,
+  busyTheme: boolean,
+  ticker?: TitleTickerState,
+): Element[] {
+  const chunks = splitTitleChunks(rawTitle);
+  const pageCount = chunks.length;
+  const pageIdx = pageCount > 1 ? (((ticker?.page ?? 0) % pageCount) + pageCount) % pageCount : 0;
+  const sliding = pageCount > 1 && Boolean(ticker?.sliding);
+  const prevIdx = pageCount > 1 ? (pageIdx - 1 + pageCount) % pageCount : 0;
+
+  let hasPrev = pageCount > 1 && pageIdx > 0;
+  let hasNext = pageCount > 1 && pageIdx < pageCount - 1;
+  let leftX = hasPrev ? 6 : padX;
+  let rightX = hasNext ? FRONT_W - 5 : FRONT_W - padX;
+  let text = restTitleFrom(chunks, pageIdx);
+  const textOpts: Record<string, unknown> = {};
+
+  if (sliding) {
+    const spec = titleSlideSpec(chunks, prevIdx, pageIdx, padX);
+    hasPrev = spec.hasPrev;
+    hasNext = spec.hasNext;
+    leftX = spec.leftX;
+    rightX = spec.rightX;
+    text = spec.text;
+    textOpts.scroll_rate = TITLE_SLIDE_RATE;
+    textOpts.scroll_start_delay = TITLE_PREARM_DELAY_MS;
+    textOpts.scroll_repeat_delay = 60000;
+  }
+  textOpts.width = Math.max(12, rightX - leftX);
+
+  const arrowY = y + 3;
+  const leftArrow = hasPrev ? (busyTheme ? LEFT_ARROW_BUSY_XPM : LEFT_ARROW_BROWSE_XPM) : EMPTY_ARROW_XPM;
+  const rightArrow = hasNext ? (busyTheme ? RIGHT_ARROW_BUSY_XPM : RIGHT_ARROW_BROWSE_XPM) : EMPTY_ARROW_XPM;
+
   return [
-    fRect("f_track", 2, 15, trackW, 1, TRACK_BG, 1),
-    fRect("f_thumb", x, 15, segW, 1, color, 2),
+    fXpm("f_arr_l", leftArrow, 2, arrowY, 3),
+    fText("f_title", text, leftX, y, color, textOpts, sliding),
+    fXpm("f_arr_r", rightArrow, FRONT_W - 4, arrowY, 3),
   ];
+}
+
+/** Builds just the 3 front title ticker elements (`f_arr_l`, `f_title`, `f_arr_r`) for fast-path redraws. */
+export function frontTickerElements(
+  issue: Issue,
+  activeMode: boolean,
+  isCurrent: boolean,
+  ticker?: TitleTickerState,
+): Element[] {
+  const color = activeMode || issue.stateType === "started" ? BUSY_SUB : LIGHT;
+  const busyTheme = activeMode || isCurrent;
+  return titleTickerElements(issue.title, 7, 2, color, busyTheme, ticker);
 }
 
 export function frontFrame(s: AppScreenState): { elements: Element[]; led: string | null } {
@@ -933,7 +1231,7 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
     };
   }
 
-  // Active "ON IT" view: 3D beveled crimson plaque + glossy ON IT pill + issue code + scrolling title.
+  // Active "ON IT" view: 3D beveled crimson plaque + glossy ON IT pill + issue code + slide-and-hold title.
   if (s.active !== null && !s.browsing) {
     const issue = s.active;
     return {
@@ -941,7 +1239,7 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
         fXpm("f_bg", BUSY_PANEL_XPM, 0, 0, 0),
         fXpm("f_pill", ON_IT_PILL_XPM, 2, 1, 2),
         fText("f_code", issue.identifier, 25, 0, WHITE, { width: FRONT_W - 27, ...SCROLL }),
-        fText("f_title", issue.title, 3, 8, BUSY_SUB, { width: FRONT_W - 6, ...SCROLL }),
+        ...frontTickerElements(issue, true, true, s.titleTicker),
       ],
       led: null,
     };
@@ -951,23 +1249,16 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
   const idx = Math.min(Math.max(s.selectedIndex, 0), s.issues.length - 1);
   const issue = s.issues[idx];
   const isCurrent = s.active !== null && s.active.id === issue.id;
-  const isStarted = issue.stateType === "started";
-  const countLabel = isCurrent
-    ? "ON IT"
-    : `${idx + 1}/${s.issues.length}${s.hasMore ? "+" : ""}`;
-  const countColor = isCurrent ? BUSY_RED : GREY;
+  const badge = browseMetaBadge(issue, isCurrent);
 
   const elements: Element[] = [
-    // Always keep f_bg as a precomputed 3D beveled xpmbitmap so scrolling needs zero DELETE round-trips.
+    // Always keep f_bg, f_arr_l, f_arr_r, and f_bar present so scrolling needs zero DELETE round-trips.
     fXpm("f_bg", isCurrent ? BUSY_PANEL_XPM : BROWSE_PANEL_XPM, 0, 0, 0),
     fXpm("f_pri", priorityXpm(issue.priority), 2, 2, 2),
     fText("f_code", issue.identifier, 9, 0, WHITE, { width: 39 }),
-    fText("f_pos", countLabel, FRONT_W - 2, 0, countColor, { align: "top_right" }),
-    fText("f_title", issue.title, 2, 7, isStarted ? BUSY_SUB : LIGHT, {
-      width: FRONT_W - 4,
-      ...SCROLL,
-    }),
-    ...progressBar(idx, s.issues.length, isCurrent ? BUSY_RED : LINEAR_INDIGO),
+    fText("f_pos", badge.text, FRONT_W - 2, 0, badge.color, { align: "top_right" }),
+    ...frontTickerElements(issue, false, isCurrent, s.titleTicker),
+    fXpm("f_bar", scrollbarXpm(idx, s.issues.length, s.hasMore, isCurrent), 2, 15, 2),
   ];
   return { elements, led: null };
 }

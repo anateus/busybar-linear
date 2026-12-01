@@ -45,6 +45,10 @@ import {
   backFrame,
   CELEBRATION_FRAMES,
   frontFrame,
+  frontTickerElements,
+  splitTitleChunks,
+  TITLE_PREARM_DELAY_MS,
+  titleSlideDurationMs,
   type ConfirmOption,
   type DoneCelebration,
   type Element,
@@ -73,6 +77,14 @@ const WHEEL_MAX_WAIT_MS = 140;
 const LOAD_MORE_DELAY_MS = 300;
 const CELEBRATION_STEP_MS = 160;
 const CELEBRATION_HOLD_MS = 1800;
+const TITLE_HOLD_MS = 2200;
+/**
+ * Measured firmware stop lead time (ms) when halting a 3600 px/min LVGL scroll
+ * animation over localhost HTTP on BUSY Bar.
+ */
+const TITLE_SLIDE_STOP_BIAS_MS = 690;
+/** Extra lead (ms) when the landing draw also adds a 2x4 XPM2 arrow (`page 0` or `page 1`). */
+const TITLE_LANDING_ARROW_BIAS_MS = 60;
 const RETRY_MIN = [1, 3, 10];
 
 let config: Config = configFrom(null);
@@ -117,6 +129,13 @@ let toast: ToastBanner | null = null;
 let toastUntil = 0;
 let celebration: DoneCelebration | null = null;
 let celebrationTimer: ReturnType<typeof setTimeout> | null = null;
+let titleKey = "";
+let titlePage = 0;
+let titleSliding = false;
+let titleAdvancing = false;
+let titleTimer: ReturnType<typeof setTimeout> | null = null;
+/** Smoothed round-trip time (ms) for fast-path 1-3 element ticker draws on the bar (0 until measured). */
+let tickerDrawMs = 0;
 let addresses: WebAddress[] = [];
 let helpCheckedAt = 0;
 let helpChecking = false;
@@ -323,12 +342,201 @@ async function forgetScreens(): Promise<void> {
   await device.DisplayClear({ application_name: APP });
 }
 
+function stopTitleTicker(): void {
+  if (titleTimer !== null) {
+    clearTimeout(titleTimer);
+    titleTimer = null;
+  }
+}
+
+function displayedFrontIssue(
+  active: Issue | null,
+  effectiveBrowsing: boolean,
+): { key: string; issue: Issue; activeMode: boolean; isCurrent: boolean } | null {
+  if (
+    stopped ||
+    config.apiKey === "" ||
+    authError ||
+    busyAction !== "" ||
+    celebration !== null ||
+    toast !== null ||
+    pendingConfirm !== null ||
+    issues.length === 0
+  ) {
+    return null;
+  }
+  const activeMode = active !== null && !effectiveBrowsing;
+  const issue = activeMode
+    ? active!
+    : issues[Math.min(Math.max(selectedIndex, 0), issues.length - 1)];
+  const isCurrent = active !== null && active.id === issue.id;
+  return {
+    key: `${activeMode ? "a" : "b"}:${issue.id}:${issue.title}`,
+    issue,
+    activeMode,
+    isCurrent,
+  };
+}
+
+/**
+ * Ultra-low-latency fast path for title ticker transitions: diffs and sends ONLY the
+ * 1-3 changed ticker elements (`f_arr_l`, `f_title`, `f_arr_r`) without rebuilding
+ * full front/back XPM frames, slashing latency and jitter so slides land cleanly.
+ */
+async function drawTitleTicker(
+  issue: Issue,
+  activeMode: boolean,
+  isCurrent: boolean,
+): Promise<boolean> {
+  if (drawing || preempted || drawnElements.f_title === undefined) {
+    await render();
+    return false;
+  }
+  const elements = frontTickerElements(issue, activeMode, isCurrent, {
+    page: titlePage,
+    sliding: titleSliding,
+  });
+  const changed: Element[] = [];
+  const nextJson: Record<string, string> = {};
+  for (let i = 0; i < elements.length; i += 1) {
+    const e = elements[i];
+    const json = JSON.stringify(e);
+    nextJson[e.id] = json;
+    if (drawnElements[e.id] !== json) changed.push(e);
+  }
+  if (changed.length === 0) return true;
+
+  drawing = true;
+  let needFullRender = false;
+  try {
+    await device.DisplayDraw({
+      application_name: APP,
+      priority: DRAW_PRIORITY,
+      elements: changed,
+    });
+    for (const id in nextJson) drawnElements[id] = nextJson[id];
+  } catch (e) {
+    if (isPriorityConflict(e)) {
+      if (!preempted) console.log(`${APP}: display yielded to higher-priority status`);
+      preempted = true;
+      stopTitleTicker();
+      drawnElements = {};
+    } else {
+      report(e);
+      await forgetScreens().catch(report);
+    }
+    return false;
+  } finally {
+    drawing = false;
+    needFullRender = drawAgain && !stopped;
+  }
+  if (needFullRender) void render();
+  return true;
+}
+
+function advanceTitleTicker(): void {
+  titleTimer = null;
+  if (stopped || wheelTimer !== null || preempted) return;
+  const active = activeIssue();
+  const cur = displayedFrontIssue(active, active === null ? true : browsing);
+  if (cur === null || cur.key !== titleKey) {
+    syncTitleTicker();
+    return;
+  }
+  const chunks = splitTitleChunks(cur.issue.title);
+  if (chunks.length <= 1) {
+    titlePage = 0;
+    titleSliding = false;
+    return;
+  }
+  if (!titleSliding) {
+    titlePage = (titlePage + 1) % chunks.length;
+    titleSliding = true;
+  } else {
+    titleSliding = false;
+  }
+  const expectedKey = titleKey;
+  const expectedPage = titlePage;
+  const expectedSliding = titleSliding;
+  const startedAt = Date.now();
+  titleAdvancing = true;
+  void drawTitleTicker(cur.issue, cur.activeMode, cur.isCurrent).then((fast) => {
+    titleAdvancing = false;
+    if (
+      stopped ||
+      wheelTimer !== null ||
+      preempted ||
+      titleKey !== expectedKey ||
+      titlePage !== expectedPage ||
+      titleSliding !== expectedSliding
+    ) {
+      return;
+    }
+    const rtt = Math.max(0, Date.now() - startedAt);
+    if (fast && rtt > 0 && rtt < 2000) {
+      tickerDrawMs = tickerDrawMs === 0 ? rtt : Math.round(tickerDrawMs * 0.65 + rtt * 0.35);
+    }
+    const drawEst = Math.round(0.5 * rtt + 0.5 * (tickerDrawMs > 0 ? tickerDrawMs : rtt));
+    stopTitleTicker();
+    titleTimer = setTimeout(advanceTitleTicker, tickerPhaseWaitMs(chunks, drawEst));
+  });
+}
+
+/** Timer until the next ticker phase, compensating for draw latency and firmware stop lag. */
+function tickerPhaseWaitMs(chunks: readonly { text: string; joinAfter: string }[], drawEst: number): number {
+  const prevIdx = (titlePage - 1 + chunks.length) % chunks.length;
+  if (!titleSliding) {
+    // Next slide draw pre-arms with TITLE_PREARM_DELAY_MS of static hold.
+    return Math.max(300, TITLE_HOLD_MS - TITLE_PREARM_DELAY_MS - drawEst);
+  }
+  const arrowBias = titlePage === 0 || titlePage === 1 ? TITLE_LANDING_ARROW_BIAS_MS : 0;
+  return Math.max(
+    10,
+    TITLE_PREARM_DELAY_MS +
+      titleSlideDurationMs(chunks, prevIdx, titlePage, 2) -
+      drawEst -
+      TITLE_SLIDE_STOP_BIAS_MS -
+      arrowBias,
+  );
+}
+
+function syncTitleTicker(): void {
+  if (titleAdvancing) return;
+  const active = activeIssue();
+  const cur = displayedFrontIssue(active, active === null ? true : browsing);
+  if (cur === null) {
+    stopTitleTicker();
+    titleKey = "";
+    titlePage = 0;
+    titleSliding = false;
+    return;
+  }
+  if (cur.key !== titleKey) {
+    stopTitleTicker();
+    titleKey = cur.key;
+    titlePage = 0;
+    titleSliding = false;
+  }
+  const chunks = splitTitleChunks(cur.issue.title);
+  if (chunks.length <= 1) {
+    stopTitleTicker();
+    titlePage = 0;
+    titleSliding = false;
+    return;
+  }
+  titlePage = titlePage % chunks.length;
+  if (titleTimer === null && wheelTimer === null && !preempted) {
+    const drawEst = tickerDrawMs > 0 ? tickerDrawMs : 350;
+    titleTimer = setTimeout(advanceTitleTicker, tickerPhaseWaitMs(chunks, drawEst));
+  }
+}
+
 /**
  * Lightweight probe to detect when a higher-priority status (such as ON CALL)
  * has evicted our canvas, without disturbing scrolling text animations.
  */
 async function checkDisplayOwnership(): Promise<void> {
-  if (drawing || stopped || wheelTimer !== null || celebration !== null) return;
+  if (drawing || stopped || wheelTimer !== null || celebration !== null || titleSliding) return;
   if (preempted) {
     void render();
     return;
@@ -345,6 +553,7 @@ async function checkDisplayOwnership(): Promise<void> {
     if (isPriorityConflict(e)) {
       if (!preempted) console.log(`${APP}: display yielded to higher-priority status`);
       preempted = true;
+      stopTitleTicker();
       drawnElements = {};
     }
   }
@@ -359,6 +568,7 @@ function clearWheelTimers(): void {
 }
 
 function scheduleWheelRender(): void {
+  stopTitleTicker();
   const now = Date.now();
   if (wheelBatchStart === 0) wheelBatchStart = now;
   const elapsed = now - wheelBatchStart;
@@ -401,6 +611,19 @@ async function render(ledOverride: string | null = null): Promise<void> {
       if (toast !== null && now >= toastUntil) {
         toast = null;
       }
+      const effectiveBrowsing = active === null ? true : browsing;
+      const curFront = displayedFrontIssue(active, effectiveBrowsing);
+      if (curFront === null) {
+        stopTitleTicker();
+        titleKey = "";
+        titlePage = 0;
+        titleSliding = false;
+      } else if (curFront.key !== titleKey) {
+        stopTitleTicker();
+        titleKey = curFront.key;
+        titlePage = 0;
+        titleSliding = false;
+      }
       const state = {
         now,
         configured: config.apiKey !== "",
@@ -412,12 +635,13 @@ async function render(ledOverride: string | null = null): Promise<void> {
         updated: stored.updated,
         issues,
         active,
-        browsing: active === null ? true : browsing,
+        browsing: effectiveBrowsing,
         selectedIndex,
         hasMore: hasMoreIssues(),
         confirm: pendingConfirm,
         toast,
         celebration,
+        titleTicker: { page: titlePage, sliding: titleSliding },
         addresses,
       };
       const front = frontFrame(state);
@@ -435,6 +659,7 @@ async function render(ledOverride: string | null = null): Promise<void> {
     if (isPriorityConflict(e)) {
       if (!preempted) console.log(`${APP}: display yielded to higher-priority status`);
       preempted = true;
+      stopTitleTicker();
       drawnElements = {};
     } else {
       report(e);
@@ -443,6 +668,7 @@ async function render(ledOverride: string | null = null): Promise<void> {
   } finally {
     drawing = false;
   }
+  syncTitleTicker();
 }
 
 // ---------------------------------------------------------------------------
@@ -1429,6 +1655,7 @@ async function main(): Promise<void> {
       clearInterval(timer);
       clearWheelTimers();
       stopCelebration();
+      stopTitleTicker();
       if (loadMoreTimer !== null) {
         clearTimeout(loadMoreTimer);
         loadMoreTimer = null;
