@@ -618,6 +618,89 @@ function fXpm(id: string, data: string, x: number, y: number, z = 2): Element {
   } as Element;
 }
 
+function fDimOverlay(dimmed: boolean): Element {
+  return {
+    id: "f_dim",
+    type: "rectangle",
+    display: "front",
+    align: "top_left",
+    x: 0,
+    y: 0,
+    width: FRONT_W,
+    height: 15,
+    fill: "solid",
+    fill_colors: [dimmed ? "#00000070" : "#00000000"],
+    border_width: 0,
+    z_index: 4,
+  } as Element;
+}
+
+/** Computes the active thumb segment [xOffset, width] within the 68px scrollbar track. */
+function scrollbarThumbSpan(index: number, total: number): { x: number; w: number } {
+  const w = FRONT_W - 4;
+  const count = Math.max(1, total);
+  const clamped = Math.min(Math.max(index, 0), count - 1);
+  const slots = Math.min(count, 34);
+  const activeSlot =
+    count <= 34 ? clamped : Math.min(slots - 1, Math.floor((clamped * slots) / count));
+  const a0 = Math.floor((activeSlot * w) / slots);
+  const a1 = Math.max(a0 + 1, Math.floor(((activeSlot + 1) * w) / slots));
+  return { x: a0, w: a1 - a0 };
+}
+
+/** Static 68x1 alternating-segment scrollbar track (unchanged while scrubbing). */
+function scrollbarTrackXpm(total: number, hasMore: boolean, activeTheme: boolean): string {
+  const w = FRONT_W - 4;
+  const count = Math.max(1, total);
+  const slots = Math.min(count, 34);
+  let row = "";
+  for (let px = 0; px < w; px += 1) {
+    const slot = Math.min(slots - 1, Math.floor((px * slots) / w));
+    if (hasMore && px === w - 1) row += "m";
+    else row += slot % 2 === 0 ? "a" : "b";
+  }
+  return xpm(
+    [row],
+    activeTheme
+      ? { a: "#421A1D", b: "#6E2E33", m: "#B8565C" }
+      : { a: "#293042", b: "#49536B", m: "#8892B0" },
+  );
+}
+
+/**
+ * Lightweight wheel-scrub elements: static alternating track (`f_bar`), fast
+ * rectangle thumb (`f_thumb`, ~95 bytes JSON with zero XPM parsing per notch),
+ * and soft dim overlay (`f_dim`) over y=0..14 while moving.
+ */
+export function frontScrubElements(
+  index: number,
+  total: number,
+  hasMore: boolean,
+  activeTheme: boolean,
+  dimmed: boolean,
+): Element[] {
+  const span = scrollbarThumbSpan(index, total);
+  const thumb: Element = {
+    id: "f_thumb",
+    type: "rectangle",
+    display: "front",
+    align: "top_left",
+    x: 2 + span.x,
+    y: 15,
+    width: span.w,
+    height: 1,
+    fill: "solid",
+    fill_colors: [activeTheme ? "#FF7A74FF" : "#9AA8FFFF"],
+    border_width: 0,
+    z_index: 6,
+  } as Element;
+  return [
+    fDimOverlay(dimmed),
+    fXpm("f_bar", scrollbarTrackXpm(total, hasMore, activeTheme), 2, 15, 5),
+    thumb,
+  ];
+}
+
 function bText(
   id: string,
   value: string,
@@ -1240,6 +1323,7 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
         fXpm("f_pill", ON_IT_PILL_XPM, 2, 1, 2),
         fText("f_code", issue.identifier, 25, 0, WHITE, { width: FRONT_W - 27, ...SCROLL }),
         ...frontTickerElements(issue, true, true, s.titleTicker),
+        fDimOverlay(false),
       ],
       led: null,
     };
@@ -1252,13 +1336,13 @@ export function frontFrame(s: AppScreenState): { elements: Element[]; led: strin
   const badge = browseMetaBadge(issue, isCurrent);
 
   const elements: Element[] = [
-    // Always keep f_bg, f_arr_l, f_arr_r, and f_bar present so scrolling needs zero DELETE round-trips.
+    // Always keep f_bg, f_arr_l, f_arr_r, f_dim, and f_bar present so scrolling needs zero DELETE round-trips.
     fXpm("f_bg", isCurrent ? BUSY_PANEL_XPM : BROWSE_PANEL_XPM, 0, 0, 0),
     fXpm("f_pri", priorityXpm(issue.priority), 2, 2, 2),
     fText("f_code", issue.identifier, 9, 0, WHITE, { width: 39 }),
     fText("f_pos", badge.text, FRONT_W - 2, 0, badge.color, { align: "top_right" }),
     ...frontTickerElements(issue, false, isCurrent, s.titleTicker),
-    fXpm("f_bar", scrollbarXpm(idx, s.issues.length, s.hasMore, isCurrent), 2, 15, 2),
+    ...frontScrubElements(idx, s.issues.length, s.hasMore, isCurrent, false),
   ];
   return { elements, led: null };
 }

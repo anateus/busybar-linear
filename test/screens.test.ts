@@ -10,6 +10,7 @@ import {
   CELEBRATION_FRAMES,
   celebrationXpm,
   frontFrame,
+  frontScrubElements,
   scrollbarXpm,
   splitTitleChunks,
   splitTitlePages,
@@ -157,6 +158,27 @@ test("scrollbarXpm renders alternating neutral subdivisions with glowing active 
   assert.equal(browseMetaBadge(issues[2], false).text, "C12");
   assert.equal(browseMetaBadge(issues[1], false).text, "TODO");
   assert.equal(browseMetaBadge(issues[4], false).text, "BKLG");
+
+  // Wheel-scrub elements dim y=0..14 (z=4) while keeping the static track (z=5) and fast rectangle thumb (z=6) bright.
+  const scrub = frontScrubElements(2, 6, false, false, true) as unknown as Array<{
+    id: string;
+    type: string;
+    z_index: number;
+    fill_colors?: string[];
+  }>;
+  assert.deepEqual(
+    scrub.map((e) => e.id),
+    ["f_dim", "f_bar", "f_thumb"],
+  );
+  assert.equal(scrub[0].z_index, 4);
+  assert.equal(scrub[1].z_index, 5);
+  assert.equal(scrub[2].z_index, 6);
+  assert.equal(scrub[2].type, "rectangle");
+  assert.equal(scrub[0].fill_colors?.[0], "#00000070");
+  const settled = frontScrubElements(2, 6, false, false, false) as unknown as Array<{
+    fill_colors?: string[];
+  }>;
+  assert.equal(settled[0].fill_colors?.[0], "#00000000");
 });
 
 test("splitTitlePages and titleTicker render 2x4 subpixel triangles and fast fixed-width native LVGL slides", () => {

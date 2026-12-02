@@ -45,6 +45,7 @@ import {
   backFrame,
   CELEBRATION_FRAMES,
   frontFrame,
+  frontScrubElements,
   frontTickerElements,
   splitTitleChunks,
   TITLE_PREARM_DELAY_MS,
@@ -73,6 +74,8 @@ const HELP_REFRESH = 30000;
 /** Coalesce rapid scroll-wheel clicks into one jump, capping max wait while spinning continuously. */
 const WHEEL_DEBOUNCE_MS = 55;
 const WHEEL_MAX_WAIT_MS = 140;
+/** Delay after the last wheel notch before doing a full issue reload (while f_thumb scrubs live). */
+const WHEEL_SETTLE_MS = 160;
 /** Wait until the wheel settles before triggering lazy network pagination. */
 const LOAD_MORE_DELAY_MS = 300;
 const CELEBRATION_STEP_MS = 160;
@@ -148,6 +151,7 @@ let drawing = false;
 let drawAgain = false;
 let wheelTimer: ReturnType<typeof setTimeout> | null = null;
 let wheelBatchStart = 0;
+let wheelScrubDirty = false;
 let loadMoreTimer: ReturnType<typeof setTimeout> | null = null;
 
 const report = (e: unknown) =>
@@ -407,6 +411,7 @@ async function drawTitleTicker(
   if (changed.length === 0) return true;
 
   drawing = true;
+  let needScrub = false;
   let needFullRender = false;
   try {
     await device.DisplayDraw({
@@ -428,9 +433,12 @@ async function drawTitleTicker(
     return false;
   } finally {
     drawing = false;
-    needFullRender = drawAgain && !stopped;
+    needScrub = wheelScrubDirty && wheelTimer !== null && !stopped;
+    wheelScrubDirty = false;
+    needFullRender = !needScrub && drawAgain && !stopped;
   }
-  if (needFullRender) void render();
+  if (needScrub) void flushWheelScrub();
+  else if (needFullRender) void render();
   return true;
 }
 
@@ -565,6 +573,93 @@ function clearWheelTimers(): void {
     wheelTimer = null;
   }
   wheelBatchStart = 0;
+  wheelScrubDirty = false;
+}
+
+/**
+ * Immediate lightweight wheel-scrub update: moves `f_thumb` and dims y=0..14 (`f_dim`)
+ * right away (while halting any active 60fps title scroll), so even a single click gives
+ * instant scrollbar + loading feedback right before the full re-render lands.
+ */
+async function flushWheelScrub(): Promise<void> {
+  if (stopped || preempted || issues.length === 0 || pendingConfirm !== null || wheelTimer === null) {
+    return;
+  }
+  if (drawing) {
+    wheelScrubDirty = true;
+    return;
+  }
+  const active = activeIssue();
+  const idx = Math.min(Math.max(selectedIndex, 0), issues.length - 1);
+  const issue = issues[idx];
+  const isCurrent = active !== null && active.id === issue.id;
+  const elements = frontScrubElements(idx, issues.length, hasMoreIssues(), isCurrent, true);
+  if (titleSliding && drawnElements.f_title !== undefined) {
+    // Stop 60fps LVGL title scrolling immediately so wheel updates don't queue behind redraws.
+    titleSliding = false;
+    try {
+      const prevTitle = JSON.parse(drawnElements.f_title) as Record<string, unknown>;
+      if (prevTitle.scroll_rate !== undefined) {
+        delete prevTitle.scroll_rate;
+        delete prevTitle.scroll_start_delay;
+        delete prevTitle.scroll_repeat_delay;
+        elements.push(prevTitle as unknown as Element);
+      }
+    } catch {
+      // Ignore malformed cached JSON; full render will resync.
+    }
+  }
+  const changed: Element[] = [];
+  const nextJson: Record<string, string> = {};
+  for (let i = 0; i < elements.length; i += 1) {
+    const e = elements[i];
+    const json = JSON.stringify(e);
+    nextJson[e.id] = json;
+    if (drawnElements[e.id] !== json) changed.push(e);
+  }
+  if (changed.length === 0) return;
+
+  drawing = true;
+  let needScrubAgain = false;
+  let needFullRender = false;
+  try {
+    await device.DisplayDraw({
+      application_name: APP,
+      priority: DRAW_PRIORITY,
+      elements: changed,
+    });
+    for (const id in nextJson) drawnElements[id] = nextJson[id];
+  } catch (e) {
+    if (isPriorityConflict(e)) {
+      if (!preempted) console.log(`${APP}: display yielded to higher-priority status`);
+      preempted = true;
+      stopTitleTicker();
+      drawnElements = {};
+    } else {
+      report(e);
+      await forgetScreens().catch(report);
+    }
+    return;
+  } finally {
+    drawing = false;
+    needScrubAgain = wheelScrubDirty && wheelTimer !== null && !stopped;
+    wheelScrubDirty = false;
+    needFullRender = !needScrubAgain && drawAgain && !stopped;
+  }
+  if (needScrubAgain) void flushWheelScrub();
+  else if (needFullRender) void render();
+}
+
+function scheduleWheelBrowseRender(): void {
+  stopTitleTicker();
+  if (wheelTimer !== null) clearTimeout(wheelTimer);
+  wheelTimer = setTimeout(() => {
+    wheelTimer = null;
+    wheelBatchStart = 0;
+    wheelScrubDirty = false;
+    void render();
+  }, WHEEL_SETTLE_MS);
+  void flushWheelScrub();
 }
 
 function scheduleWheelRender(): void {
@@ -1432,7 +1527,7 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
     }
     toast = null;
     selectedIndex = Math.min(Math.max(selectedIndex + event.delta, 0), issues.length - 1);
-    scheduleWheelRender();
+    scheduleWheelBrowseRender();
     scheduleLoadMore();
     return;
   }
